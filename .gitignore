@@ -1,0 +1,18 @@
+# Dữ liệu riêng trên máy giảng viên — không đưa lên GitHub
+_server-state.json
+settings.json
+tunnel-*.pid
+logs/
+Others/
+NUL
+
+# Video quảng bá + mã nguồn video (có dữ liệu sinh viên thật)
+*.mp4
+.promo-video-src/
+
+# Sản phẩm build
+build/
+dist/
+tools/
+.exe-test-home/
+.claude/

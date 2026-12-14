@@ -1,0 +1,12 @@
+UEL SmartAttend - Third-party software
+=====================================
+
+cloudflared (Cloudflare Tunnel client)
+  Copyright (c) Cloudflare, Inc.
+  Licensed under the Apache License, Version 2.0.
+  Source: https://github.com/cloudflare/cloudflared
+  License: https://www.apache.org/licenses/LICENSE-2.0
+
+  UEL-SmartAttend.exe bundles an unmodified copy of cloudflared.exe (tools\cloudflared.exe)
+  to open a free "quick tunnel" (https://*.trycloudflare.com) when 4G mode is turned on.
+  Use of the tunnel is subject to Cloudflare's terms of service.

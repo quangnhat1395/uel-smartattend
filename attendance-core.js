@@ -1,0 +1,430 @@
+/**
+ * UEL SmartAttend - Lõi nghiệp vụ điểm danh, chuẩn hoá dữ liệu lớp & thao tác buổi học.
+ *
+ * Module độc lập (zero-dependency), dùng chung cho trình duyệt (window.UELAttendance)
+ * và Node.js (CommonJS module.exports) để kiểm thử tự động.
+ */
+(function (root, factory) {
+  'use strict';
+  var api = factory();
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  } else {
+    if (root) root.UELAttendance = api;
+    if (typeof window !== 'undefined' && window && window !== root) {
+      window.UELAttendance = api;
+    }
+  }
+})(typeof self !== 'undefined' ? self : (typeof window !== 'undefined' ? window : globalThis), function () {
+  'use strict';
+
+  function defaultTimeStr() {
+    return new Date().toLocaleTimeString('vi-VN', { hour12: false });
+  }
+
+  function resolveTimeStr(nowTimeStr) {
+    return (typeof nowTimeStr === 'string' && nowTimeStr.length > 0)
+      ? nowTimeStr
+      : defaultTimeStr();
+  }
+
+  // ================== TIỆN ÍCH CHUỖI, ĐIỂM CỘNG & NGÀY THÁNG ==================
+
+  /** Chuẩn hoá chuỗi tiếng Việt không dấu, chữ thường, gộp khoảng trắng. */
+  function normalizeVi(str) {
+    return String(str == null ? '' : str)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'd')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  /** Điểm cộng: cho phép 0 – 10, nhập kiểu 1,5 cũng hiểu, làm tròn 2 chữ số thập phân. */
+  function parseBonus(value) {
+    if (value === null || value === undefined) return null;
+    var text = String(value).trim().replace(/,/g, '.');
+    if (text === '') return null;
+    var n = Number(text);
+    if (!isFinite(n)) return null;
+    return Math.max(0, Math.min(10, Math.round(n * 100) / 100));
+  }
+
+  function formatBonus(value) {
+    if (value === null || value === undefined || value === '') return '';
+    if (typeof value === 'boolean') return '';
+    if (typeof value === 'string' && value.trim() === '') return '';
+    var n = Number(value);
+    if (!isFinite(n)) return '';
+    return String(Math.round(n * 100) / 100);
+  }
+
+  /** Phân tích ngày DD/MM/YYYY hoặc D-M-YYYY, từ chối ngày lịch không hợp lệ (vd 31/02/2026). */
+  function parseDdMmYyyy(str) {
+    if (!str) return null;
+    var m = String(str).trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (!m) return null;
+    var day = Number(m[1]);
+    var month = Number(m[2]);
+    var year = Number(m[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31 || year < 1) return null;
+    var d = new Date(year, month - 1, day);
+    d.setFullYear(year);
+    if (
+      isNaN(d.getTime()) ||
+      d.getFullYear() !== year ||
+      d.getMonth() !== month - 1 ||
+      d.getDate() !== day
+    ) {
+      return null;
+    }
+    return d;
+  }
+
+  function formatDdMmYyyy(date) {
+    if (!date || typeof date.getTime !== 'function' || isNaN(date.getTime())) return '';
+    var d = String(date.getDate()).padStart(2, '0');
+    var m = String(date.getMonth() + 1).padStart(2, '0');
+    var y = String(date.getFullYear()).padStart(4, '0');
+    return d + '/' + m + '/' + y;
+  }
+
+  // ================== SINH BUỔI HỌC & CHUẨN HOÁ LỚP HỌC PHẦN ==================
+
+  function generateWeeklySessions(startStr, endStr, dayOfWeekLabel, scheduleDetail) {
+    var start = parseDdMmYyyy(startStr);
+    var end = parseDdMmYyyy(endStr);
+    var sessions = [];
+    var dayLabel = dayOfWeekLabel || 'Thứ 4';
+    var detail = scheduleDetail || '';
+
+    if (start && end && end >= start) {
+      var cur = new Date(start.getTime());
+      var idx = 1;
+      while (cur <= end && idx <= 25) {
+        sessions.push({
+          id: 'buoi_' + idx,
+          index: idx,
+          title: 'Buổi ' + idx,
+          date: formatDdMmYyyy(cur),
+          dayOfWeek: dayLabel,
+          note: detail
+        });
+        cur.setDate(cur.getDate() + 7);
+        idx++;
+      }
+    }
+
+    if (sessions.length === 0) {
+      for (var i = 1; i <= 10; i++) {
+        sessions.push({
+          id: 'buoi_' + i,
+          index: i,
+          title: 'Buổi ' + i,
+          date: 'Tuần ' + i,
+          dayOfWeek: dayLabel,
+          note: detail
+        });
+      }
+    }
+    return sessions;
+  }
+
+  function normalizeClassRecord(cls) {
+    if (!cls || typeof cls !== 'object' || Array.isArray(cls)) return null;
+    cls.students = Array.isArray(cls.students) ? cls.students : [];
+    cls.sessions = (Array.isArray(cls.sessions) && cls.sessions.length > 0)
+      ? cls.sessions
+      : generateWeeklySessions(cls.startDate, cls.endDate, cls.dayOfWeek, cls.rawScheduleLine);
+    cls.attendance = (cls.attendance && typeof cls.attendance === 'object' && !Array.isArray(cls.attendance))
+      ? cls.attendance
+      : {};
+    cls.bonus = (cls.bonus && typeof cls.bonus === 'object' && !Array.isArray(cls.bonus))
+      ? cls.bonus
+      : {};
+
+    cls.students.forEach(function (st) {
+      if (!st || typeof st !== 'object') return;
+      st.mssv = String(st.mssv || '').trim().toUpperCase();
+      st.fullName = String(st.fullName || [st.firstName, st.lastName].filter(Boolean).join(' '))
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (typeof st.lastName === 'string') {
+        st.lastName = st.lastName.trim();
+      }
+      if (!st.lastName) {
+        var parts = st.fullName.split(' ').filter(Boolean);
+        st.lastName = parts.length ? parts[parts.length - 1] : '';
+        st.firstName = parts.slice(0, -1).join(' ');
+      }
+      st.stt = Number(st.stt) || 0;
+    });
+    return cls;
+  }
+
+  // ================== ĐỐI CHIẾU TÊN & GHI NHẬN ĐIỂM DANH ==================
+
+  function namesMatch(student, inputName) {
+    if (!student || typeof student !== 'object') return false;
+    var expected = normalizeVi(student.fullName);
+    var input = normalizeVi(inputName);
+    if (!expected || !input) return false;
+    if (expected === input) return true;
+    var lastName = normalizeVi(student.lastName || '');
+    return Boolean(lastName) && input.endsWith(lastName);
+  }
+
+  function recordStudentCheckin(classes, payload, options) {
+    var list = Array.isArray(classes) ? classes : [];
+    var data = payload || {};
+    var opts = options || {};
+    var classId = data.classId;
+    var sessionId = data.sessionId;
+    var method = data.method || 'QR';
+    var token = data.token || '';
+    var note = data.note || '';
+    var allowUnknown = Boolean(data.allowUnknown);
+    var dryRun = Boolean(data.dryRun);
+    var rawStatus = String(data.status || '').toUpperCase();
+    var status = ['P', 'L', 'E', 'A'].indexOf(rawStatus) >= 0 ? rawStatus : 'P';
+
+    var cls = list.find(function (c) { return c && c.id === classId; });
+    if (!cls && list.length === 1) cls = list[0];
+    if (!cls) {
+      return {
+        ok: false,
+        code: 'CLASS_NOT_FOUND',
+        message: 'Không tìm thấy lớp học phần trên máy này. Hãy mở trang sinh viên bằng địa chỉ LAN do giảng viên cung cấp.'
+      };
+    }
+
+    var sessions = Array.isArray(cls.sessions) ? cls.sessions : [];
+    var session = sessions.find(function (s) { return s && s.id === sessionId; });
+    if (!session) {
+      return {
+        ok: false,
+        code: 'SESSION_NOT_FOUND',
+        message: 'Không tìm thấy buổi học này. Vui lòng quét lại mã QR mới trên màn hình giảng viên.'
+      };
+    }
+
+    var cleanMssv = String(data.mssvRaw || '').trim().toUpperCase();
+    var cleanName = String(data.fullNameRaw || '').trim().replace(/\s+/g, ' ');
+    var bonusInput = parseBonus(data.bonus);
+    if (!cleanMssv || !cleanName) {
+      return { ok: false, code: 'MISSING_INFO', message: 'Vui lòng nhập đầy đủ MSSV và Họ tên!' };
+    }
+
+    var studentList = Array.isArray(cls.students) ? cls.students : [];
+    var student = studentList.find(function (st) {
+      return st && String(st.mssv).toUpperCase() === cleanMssv;
+    });
+    var pendingAdd = false;
+    if (student) {
+      if (!namesMatch(student, cleanName)) {
+        return {
+          ok: false,
+          code: 'NAME_MISMATCH',
+          message: 'MSSV ' + cleanMssv + ' trong danh sách lớp là "' + student.fullName + '", không khớp với tên vừa nhập "' + cleanName + '". Vui lòng kiểm tra lại!'
+        };
+      }
+    } else {
+      if (!allowUnknown) {
+        return {
+          ok: false,
+          code: 'NOT_IN_LIST',
+          message: 'MSSV ' + cleanMssv + ' không có trong danh sách lớp đã nhập từ Excel. Vui lòng kiểm tra lại MSSV hoặc liên hệ giảng viên.'
+        };
+      }
+      var parts = cleanName.split(' ');
+      var lastName = parts.pop() || cleanName;
+      var firstName = parts.join(' ');
+      student = {
+        stt: studentList.length + 1,
+        mssv: cleanMssv,
+        classSv: 'Bổ sung',
+        firstName: firstName,
+        lastName: lastName,
+        fullName: cleanName,
+        dob: ''
+      };
+      pendingAdd = true;
+    }
+
+    var attMap = (cls.attendance && cls.attendance[session.id]) ? cls.attendance[session.id] : {};
+    var existing = attMap[student.mssv] || null;
+    var existingBonus = (cls.bonus && cls.bonus[session.id]) ? cls.bonus[session.id][student.mssv] : null;
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        wouldAdd: pendingAdd,
+        alreadyChecked: Boolean(existing),
+        student: student,
+        session: session,
+        cls: cls,
+        record: existing,
+        bonus: existingBonus
+      };
+    }
+
+    if (pendingAdd) {
+      if (!Array.isArray(cls.students)) cls.students = [];
+      cls.students.push(student);
+    }
+    if (!cls.attendance || typeof cls.attendance !== 'object') cls.attendance = {};
+    if (!cls.attendance[session.id]) cls.attendance[session.id] = {};
+
+    var rawTimeOpt = typeof opts === 'string' ? opts : opts.nowTimeStr;
+    var nowStr = resolveTimeStr(rawTimeOpt);
+    var finalNote = note || (existing && existing.note ? existing.note : (student.classSv === 'Bổ sung' ? 'SV ngoài danh sách Excel' : ''));
+
+    cls.attendance[session.id][student.mssv] = {
+      status: status,
+      time: nowStr,
+      method: method,
+      token: token || (existing ? existing.token : ''),
+      note: finalNote
+    };
+
+    if (!cls.bonus || typeof cls.bonus !== 'object') cls.bonus = {};
+    if (!cls.bonus[session.id]) cls.bonus[session.id] = {};
+    if (bonusInput !== null) {
+      cls.bonus[session.id][student.mssv] = bonusInput;
+    }
+    var storedBonus = cls.bonus[session.id][student.mssv];
+
+    return {
+      ok: true,
+      alreadyChecked: Boolean(existing),
+      student: student,
+      session: session,
+      cls: cls,
+      record: cls.attendance[session.id][student.mssv],
+      bonus: storedBonus
+    };
+  }
+
+  // ================== THAO TÁC THỦ CÔNG & HÀNG LOẠT TRONG BUỔI ==================
+
+  function toggleManualAttendance(cls, sessionId, mssv, newStatus, nowTimeStr) {
+    if (!cls || !sessionId || !mssv || !newStatus) return null;
+    if (!cls.attendance || typeof cls.attendance !== 'object') cls.attendance = {};
+    if (!cls.attendance[sessionId]) cls.attendance[sessionId] = {};
+    var curr = cls.attendance[sessionId][mssv];
+    if (curr && curr.status === newStatus) {
+      delete cls.attendance[sessionId][mssv];
+      return null;
+    }
+    var rec = {
+      status: newStatus,
+      time: resolveTimeStr(nowTimeStr),
+      method: 'MANUAL',
+      token: '',
+      note: (curr && curr.note) ? curr.note : ''
+    };
+    cls.attendance[sessionId][mssv] = rec;
+    return rec;
+  }
+
+  function setAttendanceNote(cls, sessionId, mssv, rawNote, nowTimeStr) {
+    if (!cls || !sessionId || !mssv) return null;
+    if (!cls.attendance || typeof cls.attendance !== 'object') cls.attendance = {};
+    if (!cls.attendance[sessionId]) cls.attendance[sessionId] = {};
+    var trimmed = String(rawNote == null ? '' : rawNote).trim();
+    if (!cls.attendance[sessionId][mssv]) {
+      cls.attendance[sessionId][mssv] = {
+        status: 'P',
+        time: resolveTimeStr(nowTimeStr),
+        method: 'MANUAL',
+        token: '',
+        note: trimmed
+      };
+    } else {
+      cls.attendance[sessionId][mssv].note = trimmed;
+    }
+    return cls.attendance[sessionId][mssv];
+  }
+
+  function setSessionBonus(cls, sessionId, mssv, rawValue) {
+    if (!cls || !sessionId || !mssv) return null;
+    if (!cls.bonus || typeof cls.bonus !== 'object') cls.bonus = {};
+    if (!cls.bonus[sessionId]) cls.bonus[sessionId] = {};
+    var value = parseBonus(rawValue);
+    if (value === null) {
+      delete cls.bonus[sessionId][mssv];
+      return null;
+    }
+    cls.bonus[sessionId][mssv] = value;
+    return value;
+  }
+
+  function markRemainingAbsent(cls, sessionId, nowTimeStr) {
+    if (!cls || !sessionId) return 0;
+    if (!cls.attendance || typeof cls.attendance !== 'object') cls.attendance = {};
+    if (!cls.attendance[sessionId]) cls.attendance[sessionId] = {};
+    var students = Array.isArray(cls.students) ? cls.students : [];
+    var marked = 0;
+    var nowStr = resolveTimeStr(nowTimeStr);
+    students.forEach(function (st) {
+      if (!st || !st.mssv) return;
+      if (!cls.attendance[sessionId][st.mssv]) {
+        cls.attendance[sessionId][st.mssv] = {
+          status: 'A',
+          time: nowStr,
+          method: 'MANUAL',
+          token: '',
+          note: ''
+        };
+        marked++;
+      }
+    });
+    return marked;
+  }
+
+  function markAllPresent(cls, sessionId, nowTimeStr) {
+    if (!cls || !sessionId) return 0;
+    if (!cls.attendance || typeof cls.attendance !== 'object') cls.attendance = {};
+    if (!cls.attendance[sessionId]) cls.attendance[sessionId] = {};
+    var students = Array.isArray(cls.students) ? cls.students : [];
+    var nowStr = resolveTimeStr(nowTimeStr);
+    students.forEach(function (st) {
+      if (!st || !st.mssv) return;
+      var prev = cls.attendance[sessionId][st.mssv];
+      cls.attendance[sessionId][st.mssv] = {
+        status: 'P',
+        time: nowStr,
+        method: 'MANUAL',
+        token: '',
+        note: (prev && prev.note) ? prev.note : ''
+      };
+    });
+    return students.length;
+  }
+
+  function clearSessionAttendance(cls, sessionId) {
+    if (!cls || !sessionId) return;
+    if (!cls.attendance || typeof cls.attendance !== 'object') cls.attendance = {};
+    cls.attendance[sessionId] = {};
+  }
+
+  return {
+    normalizeVi: normalizeVi,
+    parseBonus: parseBonus,
+    formatBonus: formatBonus,
+    parseDdMmYyyy: parseDdMmYyyy,
+    formatDdMmYyyy: formatDdMmYyyy,
+    generateWeeklySessions: generateWeeklySessions,
+    normalizeClassRecord: normalizeClassRecord,
+    namesMatch: namesMatch,
+    recordStudentCheckin: recordStudentCheckin,
+    toggleManualAttendance: toggleManualAttendance,
+    setAttendanceNote: setAttendanceNote,
+    setSessionBonus: setSessionBonus,
+    markRemainingAbsent: markRemainingAbsent,
+    markAllPresent: markAllPresent,
+    clearSessionAttendance: clearSessionAttendance
+  };
+});

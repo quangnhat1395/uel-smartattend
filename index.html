@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UEL SmartAttend - Quản Lý Lớp &amp; Điểm Danh QR Động</title>
+  <link rel="stylesheet" href="styles.css" />
+  <!-- Không cần Internet: bộ đọc Excel .xlsx/CSV được tích hợp sẵn trong import-parser.js -->
+</head>
+<body>
+
+  <!-- ================= GIAO DIỆN GIẢNG VIÊN ================= -->
+  <div id="teacherApp" class="app-shell">
+    <!-- SIDEBAR: QUẢN LÝ LỚP THEO MÔN & THỨ TRONG TUẦN -->
+    <aside class="sidebar">
+      <div class="brand-header">
+        <div class="brand-logo">QR</div>
+        <div class="brand-title">
+          <h1>UEL SmartAttend</h1>
+          <p>Quản lý lớp &amp; Điểm danh QR động</p>
+        </div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button class="btn btn-sidebar-primary" id="btnOpenImportModal">
+          <span>📥</span> Nhập File Excel / CSV Lớp Học
+        </button>
+        <input type="file" id="hiddenExcelInput" accept=".xlsx,.xls,.csv,.txt" style="display:none" />
+        <button class="btn btn-sidebar" id="btnOpenNewClassModal">
+          <span>➕</span> Tạo Môn / Lớp Học Phần Mới
+        </button>
+        <button class="btn btn-sidebar" id="btnOpenQrSettings">
+          <span>⚙️</span> Cài Đặt Thời Gian QR
+        </button>
+      </div>
+
+      <!-- Lọc lớp theo Thứ trong tuần -->
+      <div class="day-filter-bar">
+        <div class="day-filter-label">Lọc theo buổi trong tuần</div>
+        <div class="day-pills" id="dayFilterPills">
+          <button class="day-pill active" data-day="ALL">Tất cả</button>
+          <button class="day-pill" data-day="Thứ 2">T2</button>
+          <button class="day-pill" data-day="Thứ 3">T3</button>
+          <button class="day-pill" data-day="Thứ 4">T4</button>
+          <button class="day-pill" data-day="Thứ 5">T5</button>
+          <button class="day-pill" data-day="Thứ 6">T6</button>
+          <button class="day-pill" data-day="Thứ 7">T7</button>
+          <button class="day-pill" data-day="Chủ nhật">CN</button>
+        </div>
+      </div>
+
+      <!-- Danh sách các Lớp học phần -->
+      <div class="class-list-container" id="classListContainer"></div>
+
+      <div class="sidebar-footer">
+        <div id="lanStatusText">💻 Chế độ: Trình duyệt &amp; Đồng bộ Live</div>
+        <div style="margin-top:4px; font-size:11px; color:#64748b;">
+          Mẹo: Chạy <code>Chay-App-Diem-Danh.bat</code> để phát QR qua Wi-Fi/LAN. Muốn SV dùng 4G/khác mạng, dùng Cloudflare Tunnel/ngrok (xem Hướng dẫn).
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN WORKSPACE -->
+    <main class="main-workspace">
+      <!-- Bảng thông tin Học phần -->
+      <section class="course-banner" id="courseBanner">
+        <div class="course-banner-info">
+          <div class="university-tag" id="bannerUniversity">TRƯỜNG ĐẠI HỌC KINH TẾ - LUẬT • PHÒNG ĐÀO TẠO</div>
+          <h2 class="course-banner-title" id="bannerCourseTitle">262BMA2045 - Nhập môn phân tích dữ liệu</h2>
+          <div class="course-badges" id="bannerBadges"></div>
+        </div>
+        <div class="course-banner-actions">
+          <button class="btn btn-qr-launch" id="btnLaunchQR">
+            <span>📲</span> Tạo Mã QR Điểm Danh
+          </button>
+          <button class="btn btn-secondary" id="btnOpenStudentSimulator" title="Mở giao diện Sinh viên điền Tên & MSSV">
+            <span>🧑‍🎓</span> Mở Form Sinh Viên
+          </button>
+          <button class="btn btn-secondary" id="btnExportExcel">
+            <span>📊</span> Xuất Excel Điểm Danh
+          </button>
+          <button class="btn btn-secondary btn-sm" id="btnResetDemoData" title="Khôi phục dữ liệu gốc từ file Excel mẫu">
+            <span>🔄</span>
+          </button>
+          <button class="btn btn-danger-outline btn-sm" id="btnDeleteClass" title="Xóa lớp học phần đang chọn">
+            <span>🗑</span> Xóa lớp
+          </button>
+        </div>
+      </section>
+
+      <!-- Thanh chọn Buổi học theo Tuần & Chế độ xem -->
+      <section class="sessions-panel">
+        <div class="sessions-header">
+          <div class="sessions-header-left">
+            <h2 id="sessionsPanelTitle">📅 Lịch các buổi học trong học kỳ</h2>
+            <button class="btn btn-secondary btn-sm" id="btnAddSession">➕ Thêm buổi học</button>
+          </div>
+          <div class="view-mode-tabs">
+            <button class="view-tab active" data-view="session" id="tabViewSession">Điểm danh theo buổi</button>
+            <button class="view-tab" data-view="matrix" id="tabViewMatrix">Bảng tổng hợp toàn khóa</button>
+          </div>
+        </div>
+        <div class="sessions-strip" id="sessionsStrip"></div>
+      </section>
+
+      <!-- Thống kê nhanh của buổi đang chọn -->
+      <section class="stats-grid" id="statsGrid">
+        <div class="stat-card stat-total">
+          <div class="stat-card-info">
+            <div class="stat-label">Tổng sĩ số lớp</div>
+            <div class="stat-value" id="statTotalCount">64</div>
+          </div>
+          <div class="stat-icon">👥</div>
+        </div>
+        <div class="stat-card stat-present">
+          <div class="stat-card-info">
+            <div class="stat-label">Có mặt (P)</div>
+            <div class="stat-value" id="statPresentCount">0</div>
+          </div>
+          <div class="stat-icon">✓</div>
+        </div>
+        <div class="stat-card stat-late">
+          <div class="stat-card-info">
+            <div class="stat-label">Đi trễ (L)</div>
+            <div class="stat-value" id="statLateCount">0</div>
+          </div>
+          <div class="stat-icon">⏰</div>
+        </div>
+        <div class="stat-card stat-excused">
+          <div class="stat-card-info">
+            <div class="stat-label">Vắng có phép (CP)</div>
+            <div class="stat-value" id="statExcusedCount">0</div>
+          </div>
+          <div class="stat-icon">📝</div>
+        </div>
+        <div class="stat-card stat-absent">
+          <div class="stat-card-info">
+            <div class="stat-label">Vắng không phép (KP)</div>
+            <div class="stat-value" id="statAbsentCount">0</div>
+          </div>
+          <div class="stat-icon">✕</div>
+        </div>
+      </section>
+
+      <!-- Bảng Danh sách Sinh viên & Trạng thái Điểm danh -->
+      <section class="table-card">
+        <div class="table-toolbar">
+          <div class="toolbar-left">
+            <div class="search-input-wrap">
+              <span class="search-icon">🔍</span>
+              <input type="text" class="search-input" id="searchStudentInput" placeholder="Tìm theo Mã SV (K26409...), Họ tên..." />
+            </div>
+            <select class="filter-select" id="filterStatusSelect">
+              <option value="ALL">Tất cả trạng thái</option>
+              <option value="P">✓ Có mặt</option>
+              <option value="L">⏰ Đi trễ</option>
+              <option value="E">📝 Vắng có phép</option>
+              <option value="A">✕ Vắng không phép</option>
+              <option value="NONE">Chưa điểm danh</option>
+            </select>
+          </div>
+          <div class="toolbar-right" id="sessionBulkActions">
+            <button class="btn btn-secondary btn-sm" id="btnMarkRemainingAbsent">Đánh dấu SV chưa quét là Vắng không phép</button>
+            <button class="btn btn-secondary btn-sm" id="btnMarkAllPresent">Tất cả Có mặt</button>
+            <button class="btn btn-danger-outline btn-sm" id="btnClearSessionAttendance">Xóa điểm danh buổi này</button>
+          </div>
+        </div>
+
+        <div class="table-responsive">
+          <table class="data-table" id="attendanceTable">
+            <thead id="attendanceTableHead"></thead>
+            <tbody id="attendanceTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ================= GIAO DIỆN SINH VIÊN ĐIỂM DANH (MOBILE-FIRST) ================= -->
+  <div id="studentApp" class="student-portal-wrapper" style="display: none;">
+    <div class="student-card">
+      <div class="student-header">
+        <div class="student-logo-badge">🎓 CỔNG ĐIỂM DANH QR SINH VIÊN</div>
+        <h2 style="font-size: 20px; font-weight: 800; color: #0f172a;">Xác Nhận Điểm Danh</h2>
+        <p style="font-size: 13px; color: #64748b; margin-top: 4px;">Điền đúng Họ tên và Mã số sinh viên (MSSV) trong danh sách lớp</p>
+      </div>
+
+      <!-- Trạng thái mã QR & Thời gian điền thông tin -->
+      <div id="studentTokenBanner" class="token-status-banner token-valid" style="flex-direction:column; align-items:stretch; gap:6px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+          <span id="studentTokenStatusText">🔒 Mã phiên QR hợp lệ</span>
+          <span id="studentTokenCodeBadge" style="font-family: monospace; font-weight: 800;">#------</span>
+        </div>
+        <div class="student-fill-row">
+          <span id="studentFillHint">Sinh viên có 45 giây để điền Họ tên &amp; MSSV sau khi quét mã.</span>
+          <span id="studentFillRemaining" class="student-fill-remaining">45s</span>
+        </div>
+        <div class="student-progress-track">
+          <div id="studentFillProgressBar" class="student-progress-fill"></div>
+        </div>
+      </div>
+
+      <!-- Thông tin lớp & buổi học -->
+      <div class="student-course-box" id="studentCourseInfoBox">
+        <div style="font-weight: 700; color: #0f172a; font-size: 14px;" id="stCourseName">262BMA2045 - Nhập môn phân tích dữ liệu</div>
+        <div style="color: #475569; margin-top: 4px; font-size: 12.5px;" id="stSessionInfo">Lớp: 262BMA204505 • Buổi 1 (16/12/2026)</div>
+        <div style="color: #2563eb; margin-top: 2px; font-size: 12px; font-weight: 600;" id="stScheduleInfo">Thứ 4, Tiết 10-&gt;12, Phòng A.610</div>
+      </div>
+
+      <!-- Form điền MSSV & Họ tên -->
+      <form id="studentCheckinForm">
+        <div class="form-group">
+          <label class="form-label" for="studentMssvInput">Mã số sinh viên (MSSV) <span style="color:#ef4444">*</span></label>
+          <input
+            type="text"
+            id="studentMssvInput"
+            class="form-control"
+            placeholder="VD: K269990001"
+            autocomplete="off"
+            required
+          />
+          <div id="studentLookupHint" style="font-size: 12px; margin-top: 5px; color: #64748b;">
+            Nhập mã sinh viên của bạn (ví dụ: K269990001).
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="studentNameInput">Họ và tên sinh viên <span style="color:#ef4444">*</span></label>
+          <input
+            type="text"
+            id="studentNameInput"
+            class="form-control"
+            placeholder="VD: Phan Hoài Khánh Mai"
+            autocomplete="name"
+            required
+          />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="studentBonusInput">Điểm cộng (nếu có)</label>
+          <input
+            type="number"
+            id="studentBonusInput"
+            class="form-control"
+            placeholder="VD: 0.5 / 1 / 2"
+            min="0"
+            max="10"
+            step="0.25"
+            inputmode="decimal"
+          />
+          <div class="form-hint">Điểm cộng do sinh viên tự khai; giảng viên có thể sửa lại trong bảng điểm danh.</div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="studentCheckinType">Hình thức xác nhận</label>
+          <select id="studentCheckinType" class="form-control" style="font-size:14px; font-weight:600;">
+            <option value="ATTEND">✅ Có mặt tại lớp (theo giờ quét QR)</option>
+            <option value="L">⏰ Báo đi trễ</option>
+            <option value="E">📝 Xin vắng có phép (kèm lý do)</option>
+          </select>
+        </div>
+
+        <div class="form-group" id="studentNoteGroup" style="display:none;">
+          <label class="form-label" for="studentNoteInput">Lý do xin phép / đi trễ</label>
+          <input
+            type="text"
+            id="studentNoteInput"
+            class="form-control"
+            placeholder="VD: Em bị sốt có giấy khám bệnh / kẹt xe..."
+          />
+        </div>
+
+        <button type="submit" class="btn btn-qr-launch" id="btnSubmitStudentCheckin" style="width: 100%; padding: 13px; font-size: 15px;">
+          ✅ Gửi Điểm Danh Ngay
+        </button>
+      </form>
+
+      <!-- Kết quả sau khi gửi -->
+      <div id="studentResultBox" style="display: none; margin-top: 18px; padding: 16px; border-radius: 12px; text-align: center;"></div>
+
+      <button type="button" class="btn btn-secondary" id="btnRetryStudentSync" style="display:none; width:100%; margin-top:12px;">
+        🔄 Thử lại (đã đồng bộ danh sách lớp)
+      </button>
+
+      <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #64748b; gap:10px; flex-wrap:wrap;">
+        <span id="studentFooterQrHint">Mã QR đổi tự động theo cấu hình của giảng viên</span>
+        <a href="#" id="btnBackToTeacherView" style="color: #2563eb; font-weight: 600; text-decoration: none;">← Về trang Giảng viên</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL CHIẾU MÃ QR ĐIỂM DANH (CHU KỲ ĐỔI MÃ CÀI ĐƯỢC) ================= -->
+  <dialog id="qrModal" class="modal-dialog">
+    <div class="qr-modal-layout">
+      <!-- Cột trái: Mã QR cỡ lớn + đếm ngược theo chu kỳ đã cài -->
+      <div class="qr-stage">
+        <div class="qr-stage-header">
+          <div class="qr-stage-title">
+            <h3 id="qrModalCourseTitle">262BMA2045 - Nhập môn phân tích dữ liệu</h3>
+            <p id="qrModalSessionSub">Buổi 1 • Thứ 4 (16/12/2026) • Phòng A.610</p>
+          </div>
+          <select id="qrStatusModeSelect" class="filter-select" style="background:#1e293b; color:#fff; border-color:#475569; font-size:12.5px; font-weight:700;">
+            <option value="P">✓ Quét QR tính: Có mặt</option>
+            <option value="L">⏰ Quét QR tính: Đi trễ</option>
+          </select>
+        </div>
+
+        <div class="qr-box-wrapper">
+          <div class="qr-frame" id="qrFrameBox">
+            <div id="qrSvgContainer" style="width: 100%; height: 100%;"></div>
+          </div>
+
+          <div class="qr-countdown-bar-wrap">
+            <div class="qr-countdown-row">
+              <span>🔄 Đổi mã QR sau: <strong id="qrCountdownSeconds" style="color:#38bdf8; font-size:15px;">5.0s</strong></span>
+              <span class="qr-token-pill" id="qrCurrentTokenText">#------</span>
+            </div>
+            <div class="qr-progress-track">
+              <div class="qr-progress-fill" id="qrProgressBar"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tóm tắt cài đặt + nút mở bảng cài đặt thời gian -->
+        <div class="qr-quick-settings">
+          <div class="qr-quick-text">
+            <div class="qr-quick-title" id="qrSettingsSummary">Mã QR đổi mỗi 5 giây • Sinh viên có 45 giây để điền Họ tên &amp; MSSV</div>
+            <div class="qr-quick-sub">Mã QR tự đổi để chống chia sẻ. Sinh viên chỉ cần quét một lần.</div>
+          </div>
+          <div class="qr-quick-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btnOpenSettingsFromQr">⚙️ Cài đặt thời gian</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnTogglePauseQr">⏸ Tạm dừng</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Cột phải: Danh sách SV vừa quét Real-time + Giả lập Quét thử ngay -->
+      <div class="qr-live-panel">
+        <div class="qr-live-header">
+          <div>
+            <div class="live-indicator">
+              <span class="live-dot"></span>
+              <span>TRỰC TIẾP: <span id="qrLiveCheckedCount">0</span> / <span id="qrLiveTotalCount">64</span> SV đã điểm danh</span>
+            </div>
+            <div style="font-size: 12px; color: #64748b; margin-top: 2px;">
+              Sinh viên quét mã QR, điền <strong>MSSV + Họ tên</strong> sẽ hiện ngay bên dưới
+            </div>
+          </div>
+          <button class="btn btn-secondary btn-sm" id="btnCloseQrModal">✕ Đóng</button>
+        </div>
+
+        <!-- Danh sách sinh viên vừa điểm danh -->
+        <div class="live-feed-list" id="qrLiveFeedList"></div>
+
+        <!-- Khung Điền thử / Quét thử nhanh ngay trên màn hình -->
+        <div class="qr-Quick-test-box">
+          <div style="font-size: 12.5px; font-weight: 700; color: #0f172a; margin-bottom: 8px; display:flex; justify-content:space-between;">
+            <span>⚡ Giả lập Sinh viên quét mã &amp; điền Tên/MSSV:</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnPickRandomStudent" style="padding:2px 8px; font-size:11px;">🎲 Điền mẫu 1 SV</button>
+          </div>
+          <form id="quickSimulateForm" style="display: grid; grid-template-columns: 1fr 1.2fr auto; gap: 6px;">
+            <input type="text" id="simMssvInput" class="search-input" style="padding:7px 10px;" placeholder="MSSV (VD: K269990001)" required />
+            <input type="text" id="simNameInput" class="search-input" style="padding:7px 10px;" placeholder="Họ tên (VD: Phan Hoài Khánh Mai)" required />
+            <button type="submit" class="btn btn-primary btn-sm">Điểm danh</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ================= MODAL CÀI ĐẶT THỜI GIAN QR ================= -->
+  <dialog id="settingsModal" class="modal-dialog settings-dialog">
+    <div class="settings-wrap">
+      <div class="settings-head">
+        <div>
+          <h3>⚙️ Cài đặt thời gian điểm danh QR</h3>
+          <p>Thay đổi được lưu tự động và áp dụng ngay cho mã QR đang phát.</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseSettings">✕</button>
+      </div>
+
+      <div class="settings-body">
+        <div class="settings-card">
+          <div class="settings-card-head">
+            <label for="qrRotateSecInput">⏱️ Chu kỳ tự đổi mã QR</label>
+            <span class="qr-setting-badge" id="qrRotateBadge">5s</span>
+          </div>
+          <div class="settings-input-row">
+            <input type="number" id="qrRotateSecInput" class="form-control settings-number" min="2" max="600" step="1" value="5" inputmode="numeric" />
+            <span class="settings-unit">giây / lần</span>
+            <span class="settings-range">2 – 600 giây</span>
+          </div>
+          <div class="qr-preset-row" data-target="qrRotateSecInput">
+            <span>Chọn nhanh:</span>
+            <button type="button" data-val="3">3s</button>
+            <button type="button" data-val="5">5s</button>
+            <button type="button" data-val="10">10s</button>
+            <button type="button" data-val="20">20s</button>
+            <button type="button" data-val="30">30s</button>
+            <button type="button" data-val="60">60s</button>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-head">
+            <label for="qrFillSecInput">✍️ Thời gian SV điền Tên &amp; MSSV</label>
+            <span class="qr-setting-badge qr-setting-badge-green" id="qrFillBadge">45s</span>
+          </div>
+          <div class="settings-input-row">
+            <input type="number" id="qrFillSecInput" class="form-control settings-number" min="5" max="900" step="1" value="45" inputmode="numeric" />
+            <span class="settings-unit">giây sau khi quét</span>
+            <span class="settings-range">5 – 900 giây</span>
+          </div>
+          <div class="qr-preset-row" data-target="qrFillSecInput">
+            <span>Chọn nhanh:</span>
+            <button type="button" data-val="30">30s</button>
+            <button type="button" data-val="45">45s</button>
+            <button type="button" data-val="60">60s</button>
+            <button type="button" data-val="90">90s</button>
+            <button type="button" data-val="120">2 phút</button>
+            <button type="button" data-val="180">3 phút</button>
+          </div>
+        </div>
+
+        <label class="settings-check" for="qrAllowUnknownInput">
+          <input type="checkbox" id="qrAllowUnknownInput" />
+          <span>Cho phép MSSV <strong>ngoài danh sách Excel</strong> được tự thêm vào lớp (mặc định: chặn)</span>
+        </label>
+
+        <div class="settings-card tunnel-card" id="tunnelCard">
+          <label class="tunnel-switch" for="tunnelToggleInput">
+            <input type="checkbox" id="tunnelToggleInput" role="switch" />
+            <span class="tunnel-switch-track" aria-hidden="true"><span class="tunnel-switch-thumb"></span></span>
+            <span class="tunnel-switch-text">
+              <strong>📶 Cho sinh viên điểm danh bằng 4G / Wi-Fi bất kỳ</strong>
+              <span class="tunnel-switch-sub">Bật: mã QR dùng địa chỉ Internet <code>https://…trycloudflare.com</code>.
+                Tắt: sinh viên phải dùng chung Wi-Fi với máy này.</span>
+            </span>
+          </label>
+          <div class="tunnel-status" id="tunnelStatusText">Đang kiểm tra…</div>
+        </div>
+
+        <div class="qr-network-warning" id="qrNetworkWarning" style="display:none;"></div>
+
+        <div class="settings-card">
+          <div class="settings-card-head">
+            <label for="qrBaseUrlInput">🌐 Địa chỉ máy chủ trong mã QR (LAN hoặc địa chỉ công khai)</label>
+          </div>
+          <div class="qr-url-config-row">
+            <input type="text" id="qrBaseUrlInput" class="form-control" placeholder="http://192.168.1.x:8080 hoặc https://....trycloudflare.com" />
+            <button type="button" class="btn btn-secondary btn-sm" id="btnCopyStudentLink">📋 Copy Link</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnOpenStudentTabWithToken">↗ Mở Tab SV</button>
+          </div>
+          <div class="qr-url-hint">
+            Tự điền theo công tắc 4G ở trên. Chỉ cần gõ tay khi dùng đường hầm riêng (ví dụ ngrok).
+            Điện thoại phải mở được địa chỉ này.
+          </div>
+        </div>
+
+        <div class="server-sync-box">
+          <div class="server-sync-status" id="serverSyncStatus">Chưa kiểm tra server.</div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnForceSync">🔄 Đồng bộ lại danh sách lớp</button>
+        </div>
+
+        <div class="settings-help">💡 Bấm vào ô số để gõ trực tiếp, hoặc bấm nút chọn nhanh. Thay đổi được lưu tự động.</div>
+      </div>
+
+      <div class="settings-footer">
+        <button type="button" class="btn btn-primary" id="btnCloseSettingsDone">Xong</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ================= MODAL TẠO LỚP / MÔN HỌC MỚI ================= -->
+  <dialog id="newClassModal" class="modal-dialog" style="max-width: 560px;">
+    <div style="padding: 24px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;">
+        <h3 style="font-size: 18px; font-weight: 800;">➕ Tạo Lớp Học Phần Mới</h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseNewClassModal">✕</button>
+      </div>
+      <form id="newClassForm">
+        <div class="form-group">
+          <label class="form-label">Tên học phần <span style="color:#ef4444">*</span></label>
+          <input type="text" id="ncCourseName" class="form-control" placeholder="VD: 262BMA2045 - Nhập môn phân tích dữ liệu" required />
+        </div>
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div class="form-group">
+            <label class="form-label">Mã lớp học phần <span style="color:#ef4444">*</span></label>
+            <input type="text" id="ncClassCode" class="form-control" placeholder="VD: 262BMA204505" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Thứ trong tuần</label>
+            <select id="ncDayOfWeek" class="form-control">
+              <option value="Thứ 2">Thứ 2</option>
+              <option value="Thứ 3">Thứ 3</option>
+              <option value="Thứ 4" selected>Thứ 4</option>
+              <option value="Thứ 5">Thứ 5</option>
+              <option value="Thứ 6">Thứ 6</option>
+              <option value="Thứ 7">Thứ 7</option>
+              <option value="Chủ nhật">Chủ nhật</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div class="form-group">
+            <label class="form-label">Tiết học</label>
+            <input type="text" id="ncPeriods" class="form-control" placeholder="VD: Tiết 10->12" value="Tiết 1->3" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Phòng học</label>
+            <input type="text" id="ncRoom" class="form-control" placeholder="VD: Phòng A.610" value="Phòng A.610" />
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div class="form-group">
+            <label class="form-label">Ngày bắt đầu</label>
+            <input type="date" id="ncStartDate" class="form-control" value="2026-12-16" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Số buổi học</label>
+            <input type="number" id="ncSessionCount" class="form-control" value="10" min="1" max="30" />
+          </div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:10px;">
+          <button type="button" class="btn btn-secondary" id="btnCancelNewClass">Hủy</button>
+          <button type="submit" class="btn btn-primary">Tạo Lớp Học Phần</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- ================= MODAL XEM TRƯỚC DANH SÁCH NHẬP TỪ EXCEL ================= -->
+  <dialog id="importPreviewModal" class="modal-dialog" style="max-width: 780px;">
+    <div class="import-preview-wrap">
+      <div class="import-preview-head">
+        <div>
+          <h3>📥 Kiểm tra danh sách nhập từ Excel</h3>
+          <p id="importPreviewFile" class="import-preview-file"></p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseImportPreview">✕</button>
+      </div>
+      <div id="importPreviewBody" class="import-preview-body"></div>
+      <div class="import-preview-footer">
+        <button type="button" class="btn btn-secondary" id="btnCancelImport">Hủy</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmImport">✅ Xác nhận nhập lớp</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ================= MODAL THÊM BUỔI HỌC ================= -->
+  <dialog id="addSessionModal" class="modal-dialog" style="max-width: 440px;">
+    <div style="padding: 24px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+        <h3 style="font-size: 17px; font-weight: 800;">📅 Thêm Buổi Học Mới</h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseAddSessionModal">✕</button>
+      </div>
+      <form id="addSessionForm">
+        <div class="form-group">
+          <label class="form-label">Tên buổi học</label>
+          <input type="text" id="asTitle" class="form-control" placeholder="VD: Buổi 13 (Học bù)" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Ngày học (DD/MM/YYYY)</label>
+          <input type="text" id="asDate" class="form-control" placeholder="VD: 10/03/2027" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Thứ &amp; Ca học</label>
+          <input type="text" id="asNote" class="form-control" placeholder="VD: Thứ 4, Tiết 10->12, Phòng A.610" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px;">
+          <button type="submit" class="btn btn-primary">Lưu Buổi Học</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="qr-generator.js"></script>
+  <script src="qr-token.js"></script>
+  <script src="import-parser.js"></script>
+  <script src="xlsx-writer.js"></script>
+  <script src="attendance-core.js"></script>
+  <script src="stats-engine.js"></script>
+  <script src="excel-export.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

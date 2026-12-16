@@ -8,7 +8,7 @@ Kết quả hiện ngay trên máy giảng viên và xuất ra Excel.
 - **Chế độ 4G (bật/tắt được):** mở một đường hầm Cloudflare miễn phí để sinh viên dùng 4G hoặc
   Wi-Fi bất kỳ, không cần chung mạng với giảng viên. `cloudflared` đã nằm sẵn trong file `.exe`.
   Phần mềm tự kiểm tra địa chỉ trước khi đưa vào mã QR; nếu Cloudflare lỗi thì tự chuyển sang
-  [localhost.run](https://localhost.run) qua `ssh` có sẵn trong Windows.
+  [Pinggy](https://pinggy.io) qua `ssh` có sẵn trong Windows (tự gia hạn mỗi ~54 phút).
 - **Chống điểm danh hộ:** mã QR đổi theo chu kỳ (2–600 giây). Sau khi quét đúng mã, sinh viên có
   đủ thời gian điền (5–900 giây), không bị văng khi mã đổi. Mã được kiểm tra theo giờ máy giảng
   viên nên điện thoại lệch giờ vẫn hoạt động.

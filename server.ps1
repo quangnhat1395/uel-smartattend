@@ -101,7 +101,8 @@ $LocalUrl = "http://localhost:${Port}"
 # Internet access (optional) so students can use 4G / any network instead of
 # the teacher's Wi-Fi. Two free tunnel services, no account needed:
 #   1. Cloudflare quick tunnel (cloudflared.exe, bundled in the .exe)
-#   2. localhost.run, through the ssh.exe built into Windows (fallback)
+#   2. Pinggy, through the ssh.exe built into Windows (fallback when Cloudflare
+#      fails; free tunnels last 60 minutes, so they are renewed before that)
 # Tunnel traffic is forwarded to a separate loopback-only port, so the server
 # always knows a request came from the Internet - even when the tunnel service
 # adds no header and the connection looks local.
@@ -148,17 +149,17 @@ function Find-Ssh {
 }
 
 function Test-ProviderAvailable([string]$Provider) {
-    if ($Provider -eq "localhostrun") { return [bool](Find-Ssh) }
+    if ($Provider -eq "pinggy") { return [bool](Find-Ssh) }
     return [bool](Find-Cloudflared)
 }
 
 function Get-OtherProvider([string]$Provider) {
-    if ($Provider -eq "localhostrun") { return "cloudflare" }
-    return "localhostrun"
+    if ($Provider -eq "pinggy") { return "cloudflare" }
+    return "pinggy"
 }
 
 function Get-ProviderLabel([string]$Provider) {
-    if ($Provider -eq "localhostrun") { return "localhost.run" }
+    if ($Provider -eq "pinggy") { return "Pinggy" }
     return "Cloudflare"
 }
 
@@ -166,34 +167,54 @@ function Stop-OldTunnel {
     # A tunnel left over from a previous run (window closed with X) would keep running.
     if (Test-Path -LiteralPath $TunnelPidFile) {
         try {
-            $oldPid = [int](Get-Content -LiteralPath $TunnelPidFile -Raw)
-            $old = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $oldPid) -ErrorAction SilentlyContinue
-            # Only stop it if it really is one of our tunnels (the PID may have been reused).
-            if ($old -and $old.CommandLine -match '(cloudflared.*tunnel|localhost\.run)') {
-                try { Stop-Process -Id $oldPid -Force -ErrorAction Stop } catch { }
+            foreach ($line in @(Get-Content -LiteralPath $TunnelPidFile)) {
+                $oldPid = 0
+                if (-not [int]::TryParse(([string]$line).Trim(), [ref]$oldPid)) { continue }
+                $old = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $oldPid) -ErrorAction SilentlyContinue
+                # Only stop it if it really is one of our tunnels (the PID may have been reused).
+                if ($old -and $old.CommandLine -match '(cloudflared.*tunnel|pinggy\.io)') {
+                    try { Stop-Process -Id $oldPid -Force -ErrorAction Stop } catch { }
+                }
             }
         } catch { }
         Remove-Item -LiteralPath $TunnelPidFile -Force -ErrorAction SilentlyContinue
     }
 }
 
-function Reset-TunnelCheck {
+function Reset-TunnelCheck([bool]$KeepPublicUrl = $false) {
     $script:CandidateUrl = ""
-    $script:PublicUrl = ""
+    if (-not $KeepPublicUrl) { $script:PublicUrl = "" }
     $script:CheckPhase = ""
     $script:CheckRequest = $null
     $script:CheckAsync = $null
     $script:CheckFailures = 0
 }
 
-function Start-Tunnel {
+# Pinggy's free tunnel asks for an empty password: this helper answers it.
+function Get-EmptyAskPass {
+    $f = Join-Path $DataFull "empty-pass.cmd"
+    if (-not (Test-Path -LiteralPath $f)) {
+        try { [System.IO.File]::WriteAllText($f, "@echo.`r`n", (New-Object System.Text.ASCIIEncoding)) } catch { }
+    }
+    return $f
+}
+
+# -Rotate: open a new tunnel while the current one keeps serving; the QR code
+# switches only once the new address is verified, the old one closes later.
+function Start-Tunnel([switch]$Rotate) {
     if (-not (Test-ProviderAvailable $script:TunnelProvider)) {
         $other = Get-OtherProvider $script:TunnelProvider
         if (-not (Test-ProviderAvailable $other)) { return $false }
         $script:TunnelProvider = $other
     }
-    Stop-OldTunnel
-    Reset-TunnelCheck
+    if ($Rotate) {
+        Stop-RetiringTunnel
+        $script:RetiringProcess = $script:TunnelProcess
+        $script:RetireAt = [DateTime]::MaxValue
+    } else {
+        Stop-OldTunnel
+    }
+    Reset-TunnelCheck ([bool]$Rotate)
     # New log file each start: the previous process may still hold the old one for a moment.
     $logDir = Join-Path $DataFull "logs"
     if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
@@ -205,27 +226,40 @@ function Start-Tunnel {
     $script:TunnelErrLog = ""
     $target = "127.0.0.1:$TunnelPort"
     try {
-        if ($script:TunnelProvider -eq "localhostrun") {
+        if ($script:TunnelProvider -eq "pinggy") {
             $script:TunnelErrLog = Join-Path $logDir ("tunnel-{0}.err.log" -f $stamp)
             $knownHosts = Join-Path $DataFull "known_hosts"
-            $sshArgs = @("-T",
+            $sshArgs = @("-T", "-p", "443",
                 "-o", "StrictHostKeyChecking=accept-new",
                 "-o", ('"UserKnownHostsFile={0}"' -f $knownHosts),
-                "-o", "BatchMode=yes",
+                "-o", "PubkeyAuthentication=no",
                 "-o", "ServerAliveInterval=15",
                 "-o", "ServerAliveCountMax=3",
                 "-o", "ExitOnForwardFailure=yes",
-                "-R", "80:$target",
-                "nokey@localhost.run")
-            $script:TunnelProcess = Start-Process -FilePath (Find-Ssh) -ArgumentList $sshArgs `
-                -RedirectStandardOutput $script:TunnelLog -RedirectStandardError $script:TunnelErrLog `
-                -WindowStyle Hidden -PassThru
+                "-R", "0:$target",
+                "a.pinggy.io")
+            $oldAskPass = $env:SSH_ASKPASS
+            $oldAskReq = $env:SSH_ASKPASS_REQUIRE
+            $env:SSH_ASKPASS = Get-EmptyAskPass
+            $env:SSH_ASKPASS_REQUIRE = "force"
+            try {
+                $script:TunnelProcess = Start-Process -FilePath (Find-Ssh) -ArgumentList $sshArgs `
+                    -RedirectStandardOutput $script:TunnelLog -RedirectStandardError $script:TunnelErrLog `
+                    -WindowStyle Hidden -PassThru
+            } finally {
+                $env:SSH_ASKPASS = $oldAskPass
+                $env:SSH_ASKPASS_REQUIRE = $oldAskReq
+            }
         } else {
             $script:TunnelProcess = Start-Process -FilePath (Find-Cloudflared) `
                 -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://$target") `
                 -RedirectStandardError $script:TunnelLog -WindowStyle Hidden -PassThru
         }
-        try { Set-Content -LiteralPath $TunnelPidFile -Value $script:TunnelProcess.Id } catch { }
+        try {
+            $ids = @($script:TunnelProcess.Id)
+            if ($script:RetiringProcess) { $ids += $script:RetiringProcess.Id }
+            Set-Content -LiteralPath $TunnelPidFile -Value ($ids -join "`r`n")
+        } catch { }
         $script:TunnelStartedAt = [DateTime]::Now
         $script:TunnelLogPos = 0
         $script:TunnelErrorSince = [DateTime]::MinValue
@@ -247,21 +281,22 @@ function Read-SharedText([string]$Path) {
     } catch { return "" }
 }
 
-# Reads the newest https address the tunnel tool printed. localhost.run changes
-# its address from time to time; a new address is checked again before use.
+# Reads the newest https address the tunnel tool printed. A renewed Pinggy tunnel prints
+# a new address; a new address is checked again before it goes into the QR code.
 function Update-CandidateUrl {
     if (-not $script:TunnelProcess) { return }
     $text = Read-SharedText $script:TunnelLog
-    if ($script:TunnelProvider -eq "localhostrun") {
-        $ms = [regex]::Matches($text, 'https://[a-z0-9-]+(\.app)?\.lhr\.life')
+    if ($script:TunnelProvider -eq "pinggy") {
+        $ms = [regex]::Matches($text, 'https://[a-z0-9-]+\.free\.pinggy\.net')
+        if ($ms.Count -eq 0) { $ms = [regex]::Matches($text, 'https://[a-z0-9-]+\.[a-z0-9.-]*pinggy[a-z0-9.-]*\.(link|net|io)') }
     } else {
         $ms = [regex]::Matches($text, 'https://[a-z0-9-]+\.trycloudflare\.com')
     }
     if ($ms.Count -eq 0) { return }
     $url = $ms[$ms.Count - 1].Value
     if ($url -ne $script:CandidateUrl) {
+        # PublicUrl (the QR address) is left alone: it changes only once the new address is verified.
         $script:CandidateUrl = $url
-        $script:PublicUrl = ""
         $script:CheckRequest = $null
         $script:CheckAsync = $null
         $script:CheckFailures = 0
@@ -294,10 +329,22 @@ function Save-Settings {
     } catch { }
 }
 
+$RetiringProcess = $null
+$RetireAt = [DateTime]::MaxValue
+
+function Stop-RetiringTunnel {
+    if ($script:RetiringProcess) {
+        try { Stop-Process -Id $script:RetiringProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    $script:RetiringProcess = $null
+    $script:RetireAt = [DateTime]::MaxValue
+}
+
 function Stop-Tunnel {
     if ($script:TunnelProcess) {
         try { Stop-Process -Id $script:TunnelProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
     }
+    Stop-RetiringTunnel
     $script:TunnelProcess = $null
     $script:TunnelStarted = $false
     Reset-TunnelCheck
@@ -315,7 +362,7 @@ function Get-TunnelStatus {
         if ($script:CandidateUrl) { return "checking" }
         return "starting"
     }
-    if (-not (Test-ProviderAvailable "cloudflare") -and -not (Test-ProviderAvailable "localhostrun")) { return "missing" }
+    if (-not (Test-ProviderAvailable "cloudflare") -and -not (Test-ProviderAvailable "pinggy")) { return "missing" }
     return "error"
 }
 
@@ -331,6 +378,10 @@ $CheckAsync = $null
 $CheckStartedAt = [DateTime]::MinValue
 $CheckFailures = 0
 $QuickExits = 0
+$RotateAfter = [DateTime]::MinValue
+$RotateMinutes = 54
+# Test knob: renew sooner (e.g. UEL_TUNNEL_ROTATE_MINUTES=1) to check the renewal without waiting an hour.
+if ($env:UEL_TUNNEL_ROTATE_MINUTES -match '^\d+(\.\d+)?$') { $RotateMinutes = [double]$env:UEL_TUNNEL_ROTATE_MINUTES }
 
 function Start-CheckRequest([string]$Url, [string]$Accept) {
     $req = [System.Net.HttpWebRequest]::Create($Url)
@@ -405,6 +456,8 @@ function Invoke-TunnelCheck {
                 if ($script:CheckPhase -ne "ok") {
                     $script:CheckPhase = "ok"
                     $script:PublicUrl = $script:CandidateUrl
+                    # Students who opened the old address keep it for their fill time: close it in 3 minutes.
+                    if ($script:RetiringProcess) { $script:RetireAt = $now.AddMinutes(3) }
                     $script:TunnelIssue = ""
                     $script:QuickExits = 0
                     Write-Host (" - Dia chi Internet da san sang ({0}): {1}" -f (Get-ProviderLabel $script:TunnelProvider), $script:PublicUrl) -ForegroundColor Green
@@ -425,6 +478,19 @@ function Invoke-TunnelCheck {
         }
         # dns / http phase: not working yet.
         $limit = 75
+        if (($now - $script:CheckPhaseStart).TotalSeconds -ge $limit -and $script:RetiringProcess -and $script:PublicUrl) {
+            # Renewal failed but the old tunnel still works: keep it and try renewing again soon.
+            Write-Host " [!] Gia han duong ham Pinggy chua duoc, thu lai sau 1 phut..." -ForegroundColor DarkYellow
+            try { Stop-Process -Id $script:TunnelProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
+            $script:TunnelProcess = $script:RetiringProcess
+            $script:RetiringProcess = $null
+            $script:RetireAt = [DateTime]::MaxValue
+            $script:CandidateUrl = $script:PublicUrl
+            $script:CheckPhase = "ok"
+            $script:CheckNext = $now.AddSeconds(60)
+            $script:RotateAfter = $now.AddMinutes(1)
+            return
+        }
         if (($now - $script:CheckPhaseStart).TotalSeconds -ge $limit) {
             if ($script:CheckPhase -eq "dns") {
                 Switch-TunnelProvider "dia chi khong co tren DNS sau $limit giay" "dns"
@@ -490,9 +556,20 @@ function Invoke-TunnelWatchdog {
     }
 
     if (-not $script:TunnelEnabled) { return }
+    if ($script:RetiringProcess -and $now -ge $script:RetireAt) { Stop-RetiringTunnel }
+    # Free Pinggy tunnels end after 60 minutes: renew at about 54 minutes, with overlap.
+    if ($script:TunnelProvider -eq "pinggy" -and $script:TunnelStarted -and $script:PublicUrl -and
+        -not $script:RetiringProcess -and $script:TunnelProcess -and -not $script:TunnelProcess.HasExited -and
+        ($now - $script:TunnelStartedAt).TotalMinutes -ge $script:RotateMinutes -and $now -ge $script:RotateAfter) {
+        Write-Host " - Gia han duong ham Pinggy (moi duong ham mien phi dung 60 phut)..." -ForegroundColor Gray
+        $keepStartedAt = $script:TunnelStartedAt
+        $script:TunnelStarted = Start-Tunnel -Rotate
+        if (-not $script:TunnelStarted) { $script:TunnelStartedAt = $keepStartedAt }
+        return
+    }
     $sinceRestart = ($now - $script:TunnelLastRestart).TotalSeconds
     if (-not $script:TunnelStarted -or -not $script:TunnelProcess) {
-        if ($sinceRestart -ge 20 -and ((Test-ProviderAvailable "cloudflare") -or (Test-ProviderAvailable "localhostrun"))) { Restart-Tunnel "chua chay" }
+        if ($sinceRestart -ge 20 -and ((Test-ProviderAvailable "cloudflare") -or (Test-ProviderAvailable "pinggy"))) { Restart-Tunnel "chua chay" }
         return
     }
     if ($script:TunnelProcess.HasExited) {
@@ -561,7 +638,7 @@ if ($TunnelStarted) {
 # ---------------------------------------------------------------------------
 # Shared state (kept in memory + persisted so a server restart does not lose it)
 # ---------------------------------------------------------------------------
-$ServerVersion = 7
+$ServerVersion = 8
 $StateFile = Join-Path $DataFull "_server-state.json"
 $StateJson = ""
 $StateUpdatedAt = 0
@@ -622,14 +699,19 @@ function Send-HttpResponse {
         $Stream,
         [int]$StatusCode,
         [string]$ContentType,
-        [byte[]]$BodyBytes
+        [byte[]]$BodyBytes,
+        [string]$CacheControl = "",
+        [bool]$Gzip = $false
     )
     $statusText = Get-StatusText $StatusCode
+    $cacheLines = "Cache-Control: no-store, no-cache, must-revalidate`r`nPragma: no-cache`r`n"
+    if ($CacheControl) { $cacheLines = "Cache-Control: $CacheControl`r`n" }
+    $encodingLine = ""
+    if ($Gzip) { $encodingLine = "Content-Encoding: gzip`r`nVary: Accept-Encoding`r`n" }
     $header = "HTTP/1.1 $StatusCode $statusText`r`n" +
               "Content-Type: $ContentType`r`n" +
               "Content-Length: $($BodyBytes.Length)`r`n" +
-              "Cache-Control: no-store, no-cache, must-revalidate`r`n" +
-              "Pragma: no-cache`r`n" +
+              $cacheLines + $encodingLine +
               "Access-Control-Allow-Origin: *`r`n" +
               "Connection: close`r`n`r`n"
     $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
@@ -647,10 +729,27 @@ function Send-Json {
     Send-HttpResponse -Stream $Stream -StatusCode $StatusCode -ContentType "application/json; charset=utf-8" -BodyBytes $bytes
 }
 
+$RequestAcceptsGzip = $false
+$StateGzip = $null
+$StateGzipFor = ""
+
 function Send-RawJson {
     param($Stream, [int]$StatusCode, [string]$Json)
     if ([string]::IsNullOrEmpty($Json)) { $Json = "{}" }
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Json)
+    if ($script:RequestAcceptsGzip -and $bytes.Length -gt 1024) {
+        # The class list is the same for every phone: compress it once per change.
+        if ($script:StateGzipFor -ne $Json) {
+            $ms = New-Object System.IO.MemoryStream
+            $gz = New-Object System.IO.Compression.GZipStream -ArgumentList $ms, ([System.IO.Compression.CompressionMode]::Compress)
+            $gz.Write($bytes, 0, $bytes.Length)
+            $gz.Close()
+            $script:StateGzip = $ms.ToArray()
+            $script:StateGzipFor = $Json
+        }
+        Send-HttpResponse -Stream $Stream -StatusCode $StatusCode -ContentType "application/json; charset=utf-8" -BodyBytes $script:StateGzip -Gzip $true
+        return
+    }
     Send-HttpResponse -Stream $Stream -StatusCode $StatusCode -ContentType "application/json; charset=utf-8" -BodyBytes $bytes
 }
 
@@ -694,8 +793,10 @@ function Read-HttpRequest {
     $rawUrl = $parts[1]
     $contentLength = 0
     $viaTunnel = $false
+    $acceptsGzip = $false
     for ($i = 1; $i -lt $lines.Length; $i++) {
         if ($lines[$i] -match '^(?i)Content-Length:\s*(\d+)\s*$') { $contentLength = [int]$Matches[1] }
+        if ($lines[$i] -match '^(?i)Accept-Encoding:.*\bgzip\b') { $acceptsGzip = $true }
         # cloudflared adds these headers: the request came from the Internet, not this PC/LAN.
         if ($lines[$i] -match '^(?i)(Cf-Connecting-Ip|Cf-Ray|X-Forwarded-For):') { $viaTunnel = $true }
     }
@@ -727,6 +828,7 @@ function Read-HttpRequest {
         Query  = $query
         Body   = $body
         ViaTunnel = $viaTunnel
+        AcceptsGzip = $acceptsGzip
     }
 }
 
@@ -752,8 +854,25 @@ function Get-MimeType([string]$FilePath) {
     }
 }
 
+# Compressed copies of the app files, made once per file version. Phones on slow
+# 4G (and free tunnels) then download about a quarter of the bytes.
+$GzipCache = @{}
+
+function Get-GzipBytes([string]$FullPath, [byte[]]$Bytes) {
+    $stamp = [System.IO.File]::GetLastWriteTimeUtc($FullPath).Ticks
+    $cached = $GzipCache[$FullPath]
+    if ($cached -and $cached.Stamp -eq $stamp) { return $cached.Bytes }
+    $ms = New-Object System.IO.MemoryStream
+    $gz = New-Object System.IO.Compression.GZipStream -ArgumentList $ms, ([System.IO.Compression.CompressionMode]::Compress)
+    $gz.Write($Bytes, 0, $Bytes.Length)
+    $gz.Close()
+    $out = $ms.ToArray()
+    $GzipCache[$FullPath] = @{ Stamp = $stamp; Bytes = $out }
+    return $out
+}
+
 function Send-StaticFile {
-    param($Stream, [string]$UrlPath, [bool]$ViaTunnel = $false)
+    param($Stream, [string]$UrlPath, [bool]$ViaTunnel = $false, [bool]$AcceptsGzip = $false)
     if ([string]::IsNullOrEmpty($UrlPath) -or $UrlPath -eq "/") { $UrlPath = "/index.html" }
     $decoded = $UrlPath
     try { $decoded = [System.Uri]::UnescapeDataString($UrlPath) } catch { }
@@ -795,7 +914,13 @@ function Send-StaticFile {
     }
     try {
         $bytes = [System.IO.File]::ReadAllBytes($fullPath)
-        Send-HttpResponse -Stream $Stream -StatusCode 200 -ContentType (Get-MimeType $fullPath) -BodyBytes $bytes
+        # Scripts, styles and images may be kept by the phone for 10 minutes (a QR rescan
+        # then loads almost nothing); pages themselves are always fetched fresh.
+        $cache = ""
+        if (@(".js", ".css", ".png", ".svg", ".ico") -contains $extension) { $cache = "public, max-age=600" }
+        $useGzip = $AcceptsGzip -and (@(".html", ".js", ".css", ".svg", ".json", ".md", ".csv") -contains $extension) -and $bytes.Length -gt 1024
+        if ($useGzip) { $bytes = Get-GzipBytes $fullPath $bytes }
+        Send-HttpResponse -Stream $Stream -StatusCode 200 -ContentType (Get-MimeType $fullPath) -BodyBytes $bytes -CacheControl $cache -Gzip $useGzip
     } catch {
         Send-Text $Stream 500 "Cannot read file"
     }
@@ -864,6 +989,7 @@ while ($true) {
         $path = $request.Path
         $body = $request.Body
         $viaTunnel = [bool]$request.ViaTunnel -or $fromTunnelPort
+        $RequestAcceptsGzip = [bool]$request.AcceptsGzip
 
         # Only the teacher's own PC may change the class list or collect check-ins:
         # never through the Internet tunnel, never from a student's phone on the same Wi-Fi.
@@ -1035,9 +1161,9 @@ while ($true) {
             $isPagePath = ($path -eq "/" -or $path -eq "/index.html")
             $isStudentPage = ("&" + $request.Query + "&") -match '&mode=student&'
             if ($isPagePath -and -not $isStudentPage -and ($viaTunnel -or -not $fromThisPc)) {
-                Send-StaticFile $stream "/locked.html" $viaTunnel
+                Send-StaticFile $stream "/locked.html" $viaTunnel ([bool]$request.AcceptsGzip)
             } else {
-                Send-StaticFile $stream $path $viaTunnel
+                Send-StaticFile $stream $path $viaTunnel ([bool]$request.AcceptsGzip)
             }
         }
     } catch {

@@ -12,7 +12,7 @@
   const Attendance = window.UELAttendance;
   const Stats = window.UELStats;
   const ExcelExport = window.UELExcelExport;
-  const EXPECTED_SERVER_VERSION = 7;
+  const EXPECTED_SERVER_VERSION = 8;
   if (!Token || !ImportParser || !Attendance || !Stats || !ExcelExport) {
     console.error('Thiếu module lõi (qr-token.js, import-parser.js, attendance-core.js, stats-engine.js hoặc excel-export.js) — hãy kiểm tra lại thư mục ứng dụng.');
   }
@@ -1890,7 +1890,7 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
       /^(https?:\/\/)?(localhost|127\.0\.0\.1)(:|\/|$)/i.test(v) ||
       /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(v) ||
       /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(v) ||
-      /^https:\/\/[a-z0-9-]+(\.app)?\.lhr\.life$/i.test(v);
+      /^https:\/\/[a-z0-9-]+\.[a-z0-9.-]*pinggy[a-z0-9.-]*\.(link|net|io)$/i.test(v);
   }
 
   let serverInfoTimerId = null;
@@ -1918,7 +1918,7 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
     }[info.tunnelIssue] || '';
     const map = {
       ready: ['good', '🟢 Đang bật • Địa chỉ Internet (' + provider + '): ' + (info.publicUrl || '') +
-        (isFallback ? ' — đang dùng dịch vụ dự phòng vì Cloudflare lỗi; địa chỉ có thể tự đổi, mã QR tự cập nhật.' : '')],
+        (isFallback ? ' — đang dùng dịch vụ dự phòng vì Cloudflare lỗi. Lần đầu mở, sinh viên có thể thấy trang cảnh báo của Pinggy: bấm nút đỏ "Enter site" để vào. Địa chỉ tự gia hạn mỗi ~55 phút, mã QR tự cập nhật.' : '')],
       checking: ['wait', '🟡 Đã có địa chỉ (' + provider + '), đang kiểm tra điện thoại 4G có mở được không… Trong lúc này mã QR dùng địa chỉ Wi-Fi.' +
         (issueText ? ' (Vừa chuyển dịch vụ vì ' + issueText + '.)' : '')],
       starting: ['wait', '🟡 Đang mở địa chỉ Internet qua ' + provider + '… (thường mất 5–30 giây)' +
@@ -2678,7 +2678,7 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
 
   // Mặc định KHÓA khi không chắc chắn (mạng 4G chậm/lỗi không được làm lộ trang giảng viên).
   async function isTeacherPc() {
-    if (/\.(trycloudflare\.com|lhr\.life)$/i.test(window.location.hostname)) return false;
+    if (/(\.trycloudflare\.com|pinggy[a-z0-9.-]*\.(link|net|io))$/i.test(window.location.hostname)) return false;
     try {
       const resp = await fetch('/api/info', { cache: 'no-store' });
       if (!resp.ok) return isLocalHostname();

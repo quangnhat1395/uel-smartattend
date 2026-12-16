@@ -1890,7 +1890,9 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
       /^(https?:\/\/)?(localhost|127\.0\.0\.1)(:|\/|$)/i.test(v) ||
       /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(v) ||
       /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(v) ||
-      /^https:\/\/[a-z0-9-]+\.[a-z0-9.-]*pinggy[a-z0-9.-]*\.(link|net|io)$/i.test(v);
+      /^https:\/\/[a-z0-9-]+\.[a-z0-9.-]*pinggy[a-z0-9.-]*\.(link|net|io)$/i.test(v) ||
+      // localhost.run: dịch vụ dự phòng của bản cũ — địa chỉ đã lưu vẫn phải được tự thay.
+      /^https:\/\/[a-z0-9-]+(\.app)?\.lhr\.life$/i.test(v);
   }
 
   let serverInfoTimerId = null;

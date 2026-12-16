@@ -54,37 +54,27 @@ static class Launcher
             root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
         }
         string dataDir = Path.Combine(root, "data");
-        Directory.CreateDirectory(dataDir);
-
-        // Mã chương trình (không phải dữ liệu) có thể giải nén ở chỗ khác nếu chỗ đầu bị chặn ghi
-        // (diệt virus, quyền thư mục...). Dữ liệu lớp vẫn luôn ở dataDir.
-        var appRoots = new System.Collections.Generic.List<string> { root };
-        appRoots.Add(Path.Combine(Path.GetTempPath(), AppName));
-        try { appRoots.Add(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, AppName + "-app")); } catch { }
-
-        string appDir = null;
-        var errors = new System.Text.StringBuilder();
-        foreach (string candidate in appRoots)
+        string appDir;
+        try
         {
-            try
-            {
-                Directory.CreateDirectory(candidate);
-                appDir = ExtractApp(candidate);
-                break;
-            }
-            catch (Exception ex)
-            {
-                errors.AppendLine(" - " + candidate + ": " + ex.GetType().Name + ": " + ex.Message);
-                if (appDir == null && candidate != appRoots[appRoots.Count - 1])
-                    Console.WriteLine("Khong giai nen duoc vao " + candidate + " - thu cho khac...");
-            }
+            Directory.CreateDirectory(dataDir);
+            // Thử ghi: nếu không lưu được dữ liệu thì server cũng không chạy đúng (mất danh sách,
+            // cloudflared bị tắt) - báo rõ ngay thay vì chạy dở dang.
+            string probe = Path.Combine(dataDir, ".write-test");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            appDir = ExtractApp(root);
         }
-        if (appDir == null)
+        catch (Exception ex)
         {
             Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine("Khong giai nen duoc phan mem:");
-            Console.WriteLine(errors.ToString());
+            Console.WriteLine("Khong ghi duoc vao " + root);
+            Console.WriteLine("(" + ex.GetType().Name + ": " + ex.Message + ")");
             Console.ResetColor();
+            Console.WriteLine();
+            Console.WriteLine("Windows dang chay phan mem voi quyen bi gioi han (thuong do file .exe nam trong");
+            Console.WriteLine("thu muc duoc bao ve, vi du thu muc lam viec cua mot cong cu AI hoac sandbox).");
+            Console.WriteLine("Cach khac phuc: chep UEL-SmartAttend.exe ra Desktop hoac Downloads roi chay lai.");
             Pause();
             return 1;
         }

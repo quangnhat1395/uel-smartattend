@@ -126,6 +126,12 @@ Nếu lớp có sinh viên đăng ký bổ sung, mở **⚙️ Cài Đặt Thờ
 
 Sinh viên được thêm sẽ có nhãn **Bổ sung** trong danh sách.
 
+**Giảng viên tự thêm** (SV không có trong Excel, hoặc không quét được mã QR): bấm
+**➕ Thêm SV ngoài danh sách** phía trên bảng điểm danh, nhập MSSV + Họ tên (lớp SV không bắt
+buộc) và chọn trạng thái cho buổi đang chọn — *Có mặt*, *Đi trễ*, *Vắng có phép*, *Vắng không
+phép*, hoặc chỉ thêm vào danh sách. Cách này không cần bật ô cho phép ở trên. MSSV đã có trong
+lớp sẽ bị báo trùng.
+
 ---
 
 ## 3. Cài đặt thời gian mã QR và thời gian sinh viên điền thông tin
@@ -345,6 +351,13 @@ Thời gian 45 giây chỉ là thời gian sinh viên điền Họ tên & MSSV s
 
 - Kiểm tra lại MSSV trong file Excel đã nhập.
 - Hoặc bật **Cho phép MSSV ngoài danh sách** trong **⚙️ Cài đặt thời gian QR** nếu lớp có sinh viên bổ sung.
+- Hoặc giảng viên tự thêm bằng nút **➕ Thêm SV ngoài danh sách** (mục 2).
+
+### Mở exe báo "Khong ghi duoc vao ..." hoặc cloudflared tắt liên tục
+
+Windows đang chạy phần mềm với quyền bị giới hạn — thường do file `.exe` nằm trong một thư mục
+được bảo vệ (ví dụ thư mục làm việc của công cụ AI / sandbox). Chép `UEL-SmartAttend.exe` ra
+**Desktop** hoặc **Downloads** rồi chạy lại.
 
 ### Nhập Excel báo không đọc được sinh viên
 
@@ -372,6 +385,11 @@ Phần mềm tự thử các cổng **8088**, **8090**. Địa chỉ đúng luô
 ---
 
 ## 8. Lưu ý an toàn và dữ liệu
+
+- **Sinh viên chỉ điểm danh được.** Trang giảng viên chỉ mở được trên chính máy tính đang chạy
+  phần mềm; điện thoại hay máy khác (kể cả cùng Wi-Fi) mở địa chỉ đó sẽ thấy màn hình
+  *🔒 Trang giảng viên đã khóa*. Server cũng từ chối mọi thao tác của giảng viên (sửa danh sách
+  lớp, nhận kết quả điểm danh, bật/tắt 4G) đến từ máy khác.
 
 - Khi dùng địa chỉ Internet, ai có link cũng mở được form điểm danh và thấy danh sách tên + MSSV
   của lớp (để gợi ý). Họ **không** sửa được danh sách lớp, không xem được dữ liệu điểm danh.

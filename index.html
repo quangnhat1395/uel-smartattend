@@ -160,6 +160,7 @@
             </select>
           </div>
           <div class="toolbar-right" id="sessionBulkActions">
+            <button class="btn btn-primary btn-sm" id="btnAddStudent" title="Thêm SV không có trong file Excel (ví dụ SV không quét được QR)">➕ Thêm SV ngoài danh sách</button>
             <button class="btn btn-secondary btn-sm" id="btnMarkRemainingAbsent">Đánh dấu SV chưa quét là Vắng không phép</button>
             <button class="btn btn-secondary btn-sm" id="btnMarkAllPresent">Tất cả Có mặt</button>
             <button class="btn btn-danger-outline btn-sm" id="btnClearSessionAttendance">Xóa điểm danh buổi này</button>
@@ -284,7 +285,6 @@
 
       <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #64748b; gap:10px; flex-wrap:wrap;">
         <span id="studentFooterQrHint">Mã QR đổi tự động theo cấu hình của giảng viên</span>
-        <a href="#" id="btnBackToTeacherView" style="color: #2563eb; font-weight: 600; text-decoration: none;">← Về trang Giảng viên</a>
       </div>
     </div>
   </div>
@@ -569,6 +569,44 @@
         </div>
         <div style="display:flex; justify-content:flex-end; gap:10px;">
           <button type="submit" class="btn btn-primary">Lưu Buổi Học</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="addStudentModal" class="modal-dialog" style="max-width: 460px;">
+    <div style="padding: 24px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+        <h3 style="font-size: 17px; font-weight: 800;">➕ Thêm sinh viên ngoài danh sách</h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseAddStudentModal">✕</button>
+      </div>
+      <p style="font-size:12.5px; color:#64748b; margin-bottom:14px;">Dùng khi SV không có trong file Excel hoặc không quét được mã QR. SV được thêm vào lớp đang chọn và có trong file Excel xuất ra.</p>
+      <form id="addStudentForm">
+        <div class="form-group">
+          <label class="form-label" for="addStuMssv">MSSV</label>
+          <input type="text" id="addStuMssv" class="form-control" placeholder="VD: K269990099" autocomplete="off" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="addStuName">Họ và tên</label>
+          <input type="text" id="addStuName" class="form-control" placeholder="VD: Nguyễn Văn A" autocomplete="off" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="addStuClassSv">Lớp sinh viên (không bắt buộc)</label>
+          <input type="text" id="addStuClassSv" class="form-control" placeholder="Để trống sẽ ghi là &quot;Bổ sung&quot;" autocomplete="off" />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="addStuStatus">Điểm danh <span id="addStuSessionLabel"></span></label>
+          <select id="addStuStatus" class="form-control">
+            <option value="P">✓ Có mặt</option>
+            <option value="L">⏰ Đi trễ</option>
+            <option value="E">📝 Vắng có phép</option>
+            <option value="A">✕ Vắng không phép</option>
+            <option value="">Chỉ thêm vào danh sách, chưa điểm danh</option>
+          </select>
+        </div>
+        <div id="addStuError" style="display:none; color:#b91c1c; font-size:13px; margin-bottom:10px;"></div>
+        <div style="display:flex; justify-content:flex-end; gap:10px;">
+          <button type="submit" class="btn btn-primary">Thêm sinh viên</button>
         </div>
       </form>
     </div>

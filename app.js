@@ -12,7 +12,7 @@
   const Attendance = window.UELAttendance;
   const Stats = window.UELStats;
   const ExcelExport = window.UELExcelExport;
-  const EXPECTED_SERVER_VERSION = 5;
+  const EXPECTED_SERVER_VERSION = 6;
   if (!Token || !ImportParser || !Attendance || !Stats || !ExcelExport) {
     console.error('Thiếu module lõi (qr-token.js, import-parser.js, attendance-core.js, stats-engine.js hoặc excel-export.js) — hãy kiểm tra lại thư mục ứng dụng.');
   }
@@ -2581,6 +2581,46 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
     });
 
     // Thêm buổi học mới
+    // Giảng viên tự thêm SV ngoài danh sách (không quét được QR / không có trong Excel)
+    const addStudentModal = document.getElementById('addStudentModal');
+    const addStuError = document.getElementById('addStudentModal') && document.getElementById('addStuError');
+    document.getElementById('btnAddStudent').addEventListener('click', () => {
+      const cls = getCurrentClass();
+      if (!cls) return;
+      const session = getCurrentSession(cls);
+      document.getElementById('addStudentForm').reset();
+      document.getElementById('addStuSessionLabel').textContent = session ? '— ' + session.title + ' (' + session.date + ')' : '';
+      addStuError.style.display = 'none';
+      addStudentModal.showModal();
+      document.getElementById('addStuMssv').focus();
+    });
+    document.getElementById('btnCloseAddStudentModal').addEventListener('click', () => addStudentModal.close());
+    document.getElementById('addStudentForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const cls = getCurrentClass();
+      if (!cls) return;
+      const session = getCurrentSession(cls);
+      const status = document.getElementById('addStuStatus').value;
+      const res = Attendance.addStudentToClass(cls, {
+        mssv: document.getElementById('addStuMssv').value,
+        fullName: document.getElementById('addStuName').value,
+        classSv: document.getElementById('addStuClassSv').value,
+        sessionId: session ? session.id : null,
+        status: status
+      });
+      if (!res.ok) {
+        addStuError.textContent = res.message;
+        addStuError.style.display = 'block';
+        return;
+      }
+      state.lastHighlightedMssv = res.student.mssv;
+      saveState();
+      addStudentModal.close();
+      renderAllTeacherUI();
+      showToast('➕ Đã thêm ' + res.student.fullName + ' (' + res.student.mssv + ')' +
+        (res.record && session ? ' và điểm danh ' + session.title : ''));
+    });
+
     const addSessionModal = document.getElementById('addSessionModal');
     document.getElementById('btnAddSession').addEventListener('click', () => {
       const cls = getCurrentClass();
@@ -2615,10 +2655,28 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
     });
 
     // Quay lại trang Giảng viên từ Cổng Sinh viên
-    document.getElementById('btnBackToTeacherView').addEventListener('click', (e) => {
-      e.preventDefault();
-      window.location.href = window.location.href.split('?')[0];
-    });
+  }
+
+  async function isTeacherPc() {
+    try {
+      const resp = await fetch('/api/info', { cache: 'no-store' });
+      if (!resp.ok) return true;
+      const info = await resp.json();
+      // Server cũ không có trường này: giữ cách cũ.
+      return !(info && info.isTeacherPc === false);
+    } catch (_) {
+      return true; // Không có server (mở file trực tiếp): không có gì để bảo vệ.
+    }
+  }
+
+  function showTeacherLockedScreen() {
+    document.body.innerHTML =
+      '<div style="max-width:420px;margin:15vh auto;padding:28px;font-family:system-ui,sans-serif;' +
+      'text-align:center;background:#fff;border-radius:16px;box-shadow:0 8px 30px rgba(15,23,42,.12);">' +
+      '<div style="font-size:40px;">🔒</div>' +
+      '<h2 style="margin:10px 0;color:#0f172a;">Trang giảng viên đã khóa</h2>' +
+      '<p style="color:#475569;line-height:1.5;">Trang này chỉ mở được trên máy tính đang chạy phần mềm điểm danh.<br/>' +
+      'Sinh viên: hãy quét mã QR trên màn hình của giảng viên để điểm danh.</p></div>';
   }
 
   // Khởi chạy ứng dụng
@@ -2634,6 +2692,12 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
       await ensureStudentStateFromServer(params.get('c'));
       await initStudentPortalFromUrl(params);
     } else {
+      // Trang giảng viên chỉ dùng trên chính máy chạy phần mềm. Điện thoại/máy khác cùng Wi-Fi
+      // mở địa chỉ này sẽ bị khóa (server cũng từ chối mọi thao tác giảng viên từ máy khác).
+      if (!isFileMode() && !(await isTeacherPc())) {
+        showTeacherLockedScreen();
+        return;
+      }
       renderAllTeacherUI();
       checkLocalLanServer();
       startServerPolling();

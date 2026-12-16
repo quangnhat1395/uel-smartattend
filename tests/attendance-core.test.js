@@ -68,7 +68,8 @@ describe('UMD module loading', () => {
       'setSessionBonus',
       'markRemainingAbsent',
       'markAllPresent',
-      'clearSessionAttendance'
+      'clearSessionAttendance',
+      'addStudentToClass'
     ];
     for (const key of expectedKeys) {
       assert.equal(typeof Attendance[key], 'function', `Expected ${key} to be exported`);
@@ -449,6 +450,44 @@ describe('recordStudentCheckin', () => {
     });
     assert.equal(added.record.note, 'SV ngoài danh sách Excel');
     assert.equal(added.bonus, undefined);
+  });
+});
+
+describe('addStudentToClass (GV thêm SV ngoài danh sách)', () => {
+  it('adds a student with the next STT and marks the chosen session', () => {
+    const cls = makeSampleClass();
+    const before = cls.students.length;
+    const res = Attendance.addStudentToClass(cls, {
+      mssv: ' k24 9999 001 ', fullName: '  trần   Thị Bé  ', classSv: '', sessionId: 'buoi_1', status: 'L'
+    }, '09:15:00');
+    assert.equal(res.ok, true);
+    assert.equal(cls.students.length, before + 1);
+    assert.deepEqual(res.student, {
+      stt: before + 1, mssv: 'K249999001', classSv: 'Bổ sung',
+      firstName: 'trần Thị', lastName: 'Bé', fullName: 'trần Thị Bé', dob: ''
+    });
+    assert.deepEqual(cls.attendance.buoi_1.K249999001, {
+      status: 'L', time: '09:15:00', method: 'MANUAL', token: '', note: 'SV ngoài danh sách Excel (GV thêm)'
+    });
+  });
+
+  it('adds without attendance when no status is given', () => {
+    const cls = makeSampleClass();
+    const res = Attendance.addStudentToClass(cls, { mssv: 'K249999002', fullName: 'Lê Văn C', classSv: 'K24406' });
+    assert.equal(res.ok, true);
+    assert.equal(res.record, null);
+    assert.equal(res.student.classSv, 'K24406');
+    assert.equal((cls.attendance.buoi_1 || {}).K249999002, undefined);
+  });
+
+  it('rejects duplicates, missing info and malformed MSSV', () => {
+    const cls = makeSampleClass();
+    const before = cls.students.length;
+    assert.equal(Attendance.addStudentToClass(cls, { mssv: 'k244141001', fullName: 'Ai Đó' }).code, 'DUPLICATE');
+    assert.equal(Attendance.addStudentToClass(cls, { mssv: 'K249999003', fullName: '' }).code, 'MISSING_INFO');
+    assert.equal(Attendance.addStudentToClass(cls, { mssv: 'K24<script>', fullName: 'X Y' }).code, 'BAD_MSSV');
+    assert.equal(Attendance.addStudentToClass(null, { mssv: 'K1', fullName: 'X' }).ok, false);
+    assert.equal(cls.students.length, before);
   });
 });
 

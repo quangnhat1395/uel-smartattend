@@ -404,6 +404,58 @@
     return students.length;
   }
 
+  /**
+   * Giảng viên tự thêm 1 SV ngoài danh sách Excel (SV không quét được QR / chưa có tên trong lớp).
+   * Không cho trùng MSSV. Nếu có sessionId + status thì điểm danh luôn buổi đó.
+   */
+  function addStudentToClass(cls, data, nowTimeStr) {
+    if (!cls) return { ok: false, code: 'CLASS_NOT_FOUND', message: 'Chưa chọn lớp học phần.' };
+    data = data || {};
+    var mssv = String(data.mssv || '').replace(/\s+/g, '').toUpperCase();
+    var fullName = String(data.fullName || '').replace(/\s+/g, ' ').trim();
+    if (!mssv || !fullName) {
+      return { ok: false, code: 'MISSING_INFO', message: 'Vui lòng nhập đầy đủ MSSV và Họ tên!' };
+    }
+    if (!/^[A-Z0-9._-]{3,20}$/.test(mssv)) {
+      return { ok: false, code: 'BAD_MSSV', message: 'MSSV "' + mssv + '" không hợp lệ (chỉ gồm chữ và số, 3–20 ký tự).' };
+    }
+    if (!Array.isArray(cls.students)) cls.students = [];
+    var dup = cls.students.find(function (s) { return s && String(s.mssv).toUpperCase() === mssv; });
+    if (dup) {
+      return { ok: false, code: 'DUPLICATE', student: dup,
+        message: 'MSSV ' + mssv + ' đã có trong danh sách lớp (' + dup.fullName + ').' };
+    }
+    var parts = fullName.split(' ');
+    var lastName = parts.pop() || fullName;
+    var maxStt = cls.students.reduce(function (m, s) { return Math.max(m, Number(s && s.stt) || 0); }, 0);
+    var student = {
+      stt: maxStt + 1,
+      mssv: mssv,
+      classSv: String(data.classSv || '').trim() || 'Bổ sung',
+      firstName: parts.join(' '),
+      lastName: lastName,
+      fullName: fullName,
+      dob: ''
+    };
+    cls.students.push(student);
+
+    var record = null;
+    var status = String(data.status || '').toUpperCase();
+    if (data.sessionId && ['P', 'L', 'E', 'A'].indexOf(status) >= 0) {
+      if (!cls.attendance || typeof cls.attendance !== 'object') cls.attendance = {};
+      if (!cls.attendance[data.sessionId]) cls.attendance[data.sessionId] = {};
+      record = {
+        status: status,
+        time: resolveTimeStr(nowTimeStr),
+        method: 'MANUAL',
+        token: '',
+        note: 'SV ngoài danh sách Excel (GV thêm)'
+      };
+      cls.attendance[data.sessionId][mssv] = record;
+    }
+    return { ok: true, student: student, record: record };
+  }
+
   function clearSessionAttendance(cls, sessionId) {
     if (!cls || !sessionId) return;
     if (!cls.attendance || typeof cls.attendance !== 'object') cls.attendance = {};
@@ -425,6 +477,7 @@
     setSessionBonus: setSessionBonus,
     markRemainingAbsent: markRemainingAbsent,
     markAllPresent: markAllPresent,
-    clearSessionAttendance: clearSessionAttendance
+    clearSessionAttendance: clearSessionAttendance,
+    addStudentToClass: addStudentToClass
   };
 });

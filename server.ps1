@@ -321,7 +321,7 @@ if ($TunnelStarted) {
 # ---------------------------------------------------------------------------
 # Shared state (kept in memory + persisted so a server restart does not lose it)
 # ---------------------------------------------------------------------------
-$ServerVersion = 5
+$ServerVersion = 6
 $StateFile = Join-Path $DataFull "_server-state.json"
 $StateJson = ""
 $StateUpdatedAt = 0
@@ -611,16 +611,21 @@ while ($true) {
         $request = Read-HttpRequest $stream
         if ($null -eq $request) { continue }
         $fromThisPc = $false
-        try { $fromThisPc = [System.Net.IPAddress]::IsLoopback($client.Client.RemoteEndPoint.Address) } catch { }
+        try {
+            $remoteIp = $client.Client.RemoteEndPoint.Address
+            # Loopback, or the PC's own LAN address (teacher opened http://<LAN-IP>:port on this PC).
+            $fromThisPc = [System.Net.IPAddress]::IsLoopback($remoteIp) -or $remoteIp.Equals($client.Client.LocalEndPoint.Address)
+        } catch { }
 
         $method = $request.Method
         $path = $request.Path
         $body = $request.Body
         $viaTunnel = [bool]$request.ViaTunnel
 
-        # Only the teacher's own PC/LAN may change the class list or collect check-ins.
+        # Only the teacher's own PC may change the class list or collect check-ins:
+        # never through the Internet tunnel, never from a student's phone on the same Wi-Fi.
         $teacherOnly = ($path -eq "/api/state" -and $method -eq "POST") -or ($path -eq "/api/checkins-poll")
-        if ($viaTunnel -and $teacherOnly) {
+        if ($teacherOnly -and ($viaTunnel -or -not $fromThisPc)) {
             Send-Json $stream 403 ([ordered]@{ ok = $false; message = "Forbidden" })
             continue
         }
@@ -657,6 +662,7 @@ while ($true) {
                 publicUrl = $PublicUrl
                 tunnelEnabled = $TunnelEnabled
                 tunnel = (Get-TunnelStatus)
+                isTeacherPc = ($fromThisPc -and -not $viaTunnel)
                 localUrl = $LocalUrl
                 port = $Port
                 stateClasses = (Get-StateClassCount $StateJson)

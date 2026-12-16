@@ -258,6 +258,13 @@ Mạng Wi-Fi của trường thường chậm hoặc chặn các máy nói chuy�
 `https://abc-xyz.trycloudflare.com` trỏ về máy giảng viên. Sinh viên quét QR bằng 4G hay
 Wi-Fi nào cũng vào được.
 
+**Tự kiểm tra và dự phòng:** trước khi đưa địa chỉ Internet vào mã QR, phần mềm tự thử mở địa
+chỉ đó từ Internet. Trong lúc kiểm tra, mã QR dùng địa chỉ Wi-Fi. Nếu sau khoảng 75 giây địa chỉ
+Cloudflare vẫn không mở được (ví dụ Cloudflare gặp sự cố), phần mềm tự chuyển sang dịch vụ
+dự phòng **localhost.run** (miễn phí, dùng `ssh` có sẵn trong Windows), địa chỉ dạng
+`https://xxxx.lhr.life`. Dịch vụ dự phòng hơi chậm hơn và thỉnh thoảng tự đổi địa chỉ — mã QR tự
+cập nhật theo.
+
 ### Bật / tắt chế độ 4G
 
 Mở **⚙️ Cài Đặt Thời Gian QR** → công tắc **📶 Cho sinh viên điểm danh bằng 4G / Wi-Fi bất kỳ**.
@@ -277,16 +284,19 @@ Dòng trạng thái dưới công tắc:
 
 | Trạng thái | Ý nghĩa |
 |---|---|
-| 🟢 Đang bật • Địa chỉ Internet: `https://...` | Đường hầm sẵn sàng, mã QR dùng địa chỉ này |
-| 🟡 Đang mở địa chỉ Internet… | Đang chờ Cloudflare (5–15 giây), trang tự cập nhật |
+| 🟢 Đang bật • Địa chỉ Internet (Cloudflare): `https://...` | Đã kiểm tra mở được từ Internet, mã QR dùng địa chỉ này |
+| 🟢 … (localhost.run) … dịch vụ dự phòng | Cloudflare đang lỗi, đang dùng dịch vụ dự phòng |
+| 🟡 Đang mở địa chỉ Internet… | Đang chờ dịch vụ cấp địa chỉ (5–30 giây) |
+| 🟡 Đã có địa chỉ, đang kiểm tra… | Đang thử mở địa chỉ từ Internet; tạm thời mã QR dùng Wi-Fi |
 | ⚪ Đang tắt | Chế độ 4G tắt, sinh viên phải cùng Wi-Fi |
 | 🟠 Không mở được địa chỉ Internet | Máy giảng viên mất Internet hoặc bị chặn — tắt rồi bật lại để thử lại |
 | 🟠 Không tìm thấy cloudflared.exe | Chỉ gặp khi chạy từ mã nguồn mà chưa cài `cloudflared` |
 
 ### Lưu ý khi dùng Internet
 
-- Địa chỉ `trycloudflare.com` **đổi mỗi lần chạy lại** phần mềm hoặc tắt/bật công tắc. Mã QR tự
-  lấy địa chỉ mới; chỉ cần đừng gửi link cũ cho sinh viên.
+- Địa chỉ Internet **đổi mỗi lần chạy lại** phần mềm hoặc tắt/bật công tắc (localhost.run còn tự
+  đổi định kỳ). Mã QR tự lấy địa chỉ mới; chỉ cần đừng gửi link cũ cho sinh viên.
+- Tắt rồi bật công tắc 📶 = thử lại từ đầu, bắt đầu bằng Cloudflare.
 - Máy giảng viên vẫn cần có Internet (Wi-Fi trường, hotspot điện thoại…). Mỗi thao tác của sinh
   viên chỉ gửi rất ít dữ liệu nên mạng chậm vẫn dùng được.
 - Nếu thầy/cô tự gõ một địa chỉ khác (ví dụ ngrok: `ngrok http 8080` → `https://....ngrok-free.app`)
@@ -303,8 +313,12 @@ Dòng trạng thái dưới công tắc:
 
 ### Điện thoại quét mã nhưng không mở được trang
 
-**Đang dùng địa chỉ Internet (`https://...trycloudflare.com`):**
+**Đang dùng địa chỉ Internet (`https://...trycloudflare.com` hoặc `https://...lhr.life`):**
 
+- Điện thoại báo **"không tìm thấy địa chỉ"**: thường do địa chỉ chưa mở được từ Internet.
+  Bản mới chỉ đưa địa chỉ vào mã QR sau khi đã tự kiểm tra, nên hãy chiếu lại mã QR hiện tại.
+  Nếu sinh viên đã thử địa chỉ hỏng, điện thoại có thể nhớ lỗi vài phút — mở lại bằng mã QR mới
+  (địa chỉ mới) là được.
 - Kiểm tra cửa sổ đen còn mở và máy giảng viên còn Internet.
 - Nếu vừa chạy lại phần mềm hoặc tắt/bật công tắc 4G, địa chỉ đã đổi: chiếu lại mã QR mới
   (mã cũ trỏ địa chỉ cũ).

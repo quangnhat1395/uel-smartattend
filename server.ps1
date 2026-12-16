@@ -98,13 +98,29 @@ $LanUrl = "http://${LanIp}:${Port}"
 $LocalUrl = "http://localhost:${Port}"
 
 # ---------------------------------------------------------------------------
-# Internet access (optional): Cloudflare quick tunnel so students can use 4G /
-# any network instead of the teacher's Wi-Fi. Needs cloudflared.exe, installed
-# once with:  winget install --id Cloudflare.cloudflared
+# Internet access (optional) so students can use 4G / any network instead of
+# the teacher's Wi-Fi. Two free tunnel services, no account needed:
+#   1. Cloudflare quick tunnel (cloudflared.exe, bundled in the .exe)
+#   2. localhost.run, through the ssh.exe built into Windows (fallback)
+# Tunnel traffic is forwarded to a separate loopback-only port, so the server
+# always knows a request came from the Internet - even when the tunnel service
+# adds no header and the connection looks local.
 # ---------------------------------------------------------------------------
-$PublicUrl = ""
+$TunnelListener = New-Object System.Net.Sockets.TcpListener -ArgumentList ([System.Net.IPAddress]::Loopback), 0
+$TunnelListener.Start()
+$TunnelPort = ([System.Net.IPEndPoint]$TunnelListener.LocalEndpoint).Port
+$InstanceId = [guid]::NewGuid().ToString("N")
+try {
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+} catch { }
+
+$PublicUrl = ""          # verified address: the only one put in the QR code
+$CandidateUrl = ""       # address printed by the tunnel tool, not verified yet
+$TunnelProvider = "cloudflare"
+$TunnelIssue = ""        # last problem, as a code the teacher page translates
 $TunnelProcess = $null
 $TunnelLog = ""
+$TunnelErrLog = ""
 # One PID file per port: a second copy of the app (on another port) must never stop this one's tunnel.
 $TunnelPidFile = Join-Path $DataFull ("tunnel-{0}.pid" -f $Port)
 
@@ -123,13 +139,37 @@ function Find-Cloudflared {
     return $null
 }
 
+function Find-Ssh {
+    $c = Join-Path $env:SystemRoot "System32\OpenSSH\ssh.exe"
+    if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    $cmd = Get-Command ssh -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+
+function Test-ProviderAvailable([string]$Provider) {
+    if ($Provider -eq "localhostrun") { return [bool](Find-Ssh) }
+    return [bool](Find-Cloudflared)
+}
+
+function Get-OtherProvider([string]$Provider) {
+    if ($Provider -eq "localhostrun") { return "cloudflare" }
+    return "localhostrun"
+}
+
+function Get-ProviderLabel([string]$Provider) {
+    if ($Provider -eq "localhostrun") { return "localhost.run" }
+    return "Cloudflare"
+}
+
 function Stop-OldTunnel {
     # A tunnel left over from a previous run (window closed with X) would keep running.
     if (Test-Path -LiteralPath $TunnelPidFile) {
         try {
             $oldPid = [int](Get-Content -LiteralPath $TunnelPidFile -Raw)
-            $old = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
-            if ($old -and $old.ProcessName -like "cloudflared*") {
+            $old = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $oldPid) -ErrorAction SilentlyContinue
+            # Only stop it if it really is one of our tunnels (the PID may have been reused).
+            if ($old -and $old.CommandLine -match '(cloudflared.*tunnel|localhost\.run)') {
                 try { Stop-Process -Id $oldPid -Force -ErrorAction Stop } catch { }
             }
         } catch { }
@@ -137,44 +177,104 @@ function Stop-OldTunnel {
     }
 }
 
+function Reset-TunnelCheck {
+    $script:CandidateUrl = ""
+    $script:PublicUrl = ""
+    $script:CheckPhase = ""
+    $script:CheckRequest = $null
+    $script:CheckAsync = $null
+    $script:CheckFailures = 0
+}
+
 function Start-Tunnel {
-    $exe = Find-Cloudflared
-    if (-not $exe) { return $false }
+    if (-not (Test-ProviderAvailable $script:TunnelProvider)) {
+        $other = Get-OtherProvider $script:TunnelProvider
+        if (-not (Test-ProviderAvailable $other)) { return $false }
+        $script:TunnelProvider = $other
+    }
     Stop-OldTunnel
-    # New log file each start: the previous cloudflared may still hold the old one for a moment.
+    Reset-TunnelCheck
+    # New log file each start: the previous process may still hold the old one for a moment.
     $logDir = Join-Path $DataFull "logs"
     if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
     Get-ChildItem -LiteralPath $logDir -Filter "tunnel-*.log" -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-3) } |
         Remove-Item -Force -ErrorAction SilentlyContinue
-    $script:TunnelLog = Join-Path $logDir ("tunnel-{0}.log" -f [DateTime]::Now.Ticks)
+    $stamp = [DateTime]::Now.Ticks
+    $script:TunnelLog = Join-Path $logDir ("tunnel-{0}.log" -f $stamp)
+    $script:TunnelErrLog = ""
+    $target = "127.0.0.1:$TunnelPort"
     try {
-        $script:TunnelProcess = Start-Process -FilePath $exe `
-            -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://localhost:$Port") `
-            -RedirectStandardError $script:TunnelLog -WindowStyle Hidden -PassThru
+        if ($script:TunnelProvider -eq "localhostrun") {
+            $script:TunnelErrLog = Join-Path $logDir ("tunnel-{0}.err.log" -f $stamp)
+            $knownHosts = Join-Path $DataFull "known_hosts"
+            $sshArgs = @("-T",
+                "-o", "StrictHostKeyChecking=accept-new",
+                "-o", ('"UserKnownHostsFile={0}"' -f $knownHosts),
+                "-o", "BatchMode=yes",
+                "-o", "ServerAliveInterval=15",
+                "-o", "ServerAliveCountMax=3",
+                "-o", "ExitOnForwardFailure=yes",
+                "-R", "80:$target",
+                "nokey@localhost.run")
+            $script:TunnelProcess = Start-Process -FilePath (Find-Ssh) -ArgumentList $sshArgs `
+                -RedirectStandardOutput $script:TunnelLog -RedirectStandardError $script:TunnelErrLog `
+                -WindowStyle Hidden -PassThru
+        } else {
+            $script:TunnelProcess = Start-Process -FilePath (Find-Cloudflared) `
+                -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://$target") `
+                -RedirectStandardError $script:TunnelLog -WindowStyle Hidden -PassThru
+        }
         try { Set-Content -LiteralPath $TunnelPidFile -Value $script:TunnelProcess.Id } catch { }
         $script:TunnelStartedAt = [DateTime]::Now
         $script:TunnelLogPos = 0
         $script:TunnelErrorSince = [DateTime]::MinValue
         return $true
     } catch {
-        Write-Host (" [!] Khong chay duoc cloudflared: {0}" -f $_.Exception.Message) -ForegroundColor DarkYellow
+        Write-Host (" [!] Khong chay duoc {0}: {1}" -f (Get-ProviderLabel $script:TunnelProvider), $_.Exception.Message) -ForegroundColor DarkYellow
         return $false
     }
 }
 
-# Reads the https://xxxx.trycloudflare.com address once cloudflared prints it.
-function Update-PublicUrl {
-    if ($script:PublicUrl -or -not $script:TunnelProcess) { return }
+function Read-SharedText([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return "" }
     try {
-        if (-not (Test-Path -LiteralPath $script:TunnelLog)) { return }
-        $fs = New-Object System.IO.FileStream -ArgumentList $script:TunnelLog, ([System.IO.FileMode]::Open), ([System.IO.FileAccess]::Read), ([System.IO.FileShare]::ReadWrite)
+        $fs = New-Object System.IO.FileStream -ArgumentList $Path, ([System.IO.FileMode]::Open), ([System.IO.FileAccess]::Read), ([System.IO.FileShare]::ReadWrite)
         $reader = New-Object System.IO.StreamReader -ArgumentList $fs
         $text = $reader.ReadToEnd()
         $reader.Close()
-        $m = [regex]::Match($text, 'https://[a-z0-9-]+\.trycloudflare\.com')
-        if ($m.Success) { $script:PublicUrl = $m.Value }
-    } catch { }
+        return $text
+    } catch { return "" }
+}
+
+# Reads the newest https address the tunnel tool printed. localhost.run changes
+# its address from time to time; a new address is checked again before use.
+function Update-CandidateUrl {
+    if (-not $script:TunnelProcess) { return }
+    $text = Read-SharedText $script:TunnelLog
+    if ($script:TunnelProvider -eq "localhostrun") {
+        $ms = [regex]::Matches($text, 'https://[a-z0-9-]+(\.app)?\.lhr\.life')
+    } else {
+        $ms = [regex]::Matches($text, 'https://[a-z0-9-]+\.trycloudflare\.com')
+    }
+    if ($ms.Count -eq 0) { return }
+    $url = $ms[$ms.Count - 1].Value
+    if ($url -ne $script:CandidateUrl) {
+        $script:CandidateUrl = $url
+        $script:PublicUrl = ""
+        $script:CheckRequest = $null
+        $script:CheckAsync = $null
+        $script:CheckFailures = 0
+        $script:CheckPhaseStart = [DateTime]::Now
+        if ($script:TunnelProvider -eq "cloudflare") {
+            # Ask Cloudflare's DNS directly first, so Windows never caches a "not found" answer.
+            $script:CheckPhase = "dns"
+            $script:CheckNext = [DateTime]::Now.AddSeconds(4)
+        } else {
+            $script:CheckPhase = "http"
+            $script:CheckNext = [DateTime]::Now.AddSeconds(2)
+        }
+    }
 }
 
 # 4G mode (Internet tunnel) on/off, chosen by the teacher and remembered between runs.
@@ -200,7 +300,7 @@ function Stop-Tunnel {
     }
     $script:TunnelProcess = $null
     $script:TunnelStarted = $false
-    $script:PublicUrl = ""
+    Reset-TunnelCheck
     Remove-Item -LiteralPath $TunnelPidFile -Force -ErrorAction SilentlyContinue
 }
 
@@ -212,10 +312,142 @@ function Get-TunnelStatus {
     }
     if ($script:TunnelStarted) {
         if ($script:TunnelProcess -and $script:TunnelProcess.HasExited) { return "error" }
+        if ($script:CandidateUrl) { return "checking" }
         return "starting"
     }
-    if (-not (Find-Cloudflared)) { return "missing" }
+    if (-not (Test-ProviderAvailable "cloudflare") -and -not (Test-ProviderAvailable "localhostrun")) { return "missing" }
     return "error"
+}
+
+# ---------------------------------------------------------------------------
+# Address check, without blocking the server: requests are started with
+# BeginGetResponse and looked at again on the next watchdog pass.
+# ---------------------------------------------------------------------------
+$CheckPhase = ""
+$CheckPhaseStart = [DateTime]::MinValue
+$CheckNext = [DateTime]::MinValue
+$CheckRequest = $null
+$CheckAsync = $null
+$CheckStartedAt = [DateTime]::MinValue
+$CheckFailures = 0
+$QuickExits = 0
+
+function Start-CheckRequest([string]$Url, [string]$Accept) {
+    $req = [System.Net.HttpWebRequest]::Create($Url)
+    $req.Method = "GET"
+    $req.UserAgent = "UEL-SmartAttend"
+    $req.Accept = $Accept
+    $req.AllowAutoRedirect = $false
+    $script:CheckRequest = $req
+    $script:CheckAsync = $req.BeginGetResponse($null, $null)
+    $script:CheckStartedAt = [DateTime]::Now
+}
+
+# Returns $null while still running, otherwise @{ Status = <int>; Body = <string> } (Status 0 = network error).
+function Receive-CheckRequest {
+    if (-not $script:CheckAsync) { return @{ Status = 0; Body = "" } }
+    if (-not $script:CheckAsync.IsCompleted) {
+        if (([DateTime]::Now - $script:CheckStartedAt).TotalSeconds -lt 12) { return $null }
+        try { $script:CheckRequest.Abort() } catch { }
+    }
+    $result = @{ Status = 0; Body = "" }
+    $resp = $null
+    try {
+        $resp = $script:CheckRequest.EndGetResponse($script:CheckAsync)
+    } catch [System.Net.WebException] {
+        $resp = $_.Exception.Response
+    } catch { }
+    if ($resp) {
+        try {
+            $result.Status = [int]$resp.StatusCode
+            $reader = New-Object System.IO.StreamReader -ArgumentList $resp.GetResponseStream()
+            $result.Body = $reader.ReadToEnd()
+            $reader.Close()
+        } catch { }
+        try { $resp.Close() } catch { }
+    }
+    $script:CheckRequest = $null
+    $script:CheckAsync = $null
+    return $result
+}
+
+function Switch-TunnelProvider([string]$Reason, [string]$Issue) {
+    $script:TunnelIssue = $Issue
+    $from = $script:TunnelProvider
+    $to = Get-OtherProvider $from
+    if (Test-ProviderAvailable $to) { $script:TunnelProvider = $to }
+    Write-Host (" [!] {0}: {1}. Chuyen sang {2}..." -f (Get-ProviderLabel $from), $Reason, (Get-ProviderLabel $script:TunnelProvider)) -ForegroundColor DarkYellow
+    Stop-Tunnel
+    $script:TunnelLastRestart = [DateTime]::Now
+    $script:TunnelStarted = Start-Tunnel
+}
+
+function Invoke-TunnelCheck {
+    if (-not $script:CandidateUrl -or -not $script:CheckPhase) { return }
+    $now = [DateTime]::Now
+
+    if ($script:CheckAsync) {
+        $r = Receive-CheckRequest
+        if ($null -eq $r) { return }
+        if ($script:CheckPhase -eq "dns") {
+            $published = $false
+            try { $published = (($r.Body | ConvertFrom-Json).Answer | Measure-Object).Count -gt 0 } catch { }
+            if ($published) {
+                $script:CheckPhase = "http"
+                $script:CheckPhaseStart = $now
+                $script:CheckNext = $now.AddSeconds(1)
+                return
+            }
+        } else {
+            $ours = $r.Status -eq 200 -and $r.Body -match $script:InstanceId
+            if ($ours) {
+                $script:CheckFailures = 0
+                if ($script:CheckPhase -ne "ok") {
+                    $script:CheckPhase = "ok"
+                    $script:PublicUrl = $script:CandidateUrl
+                    $script:TunnelIssue = ""
+                    $script:QuickExits = 0
+                    Write-Host (" - Dia chi Internet da san sang ({0}): {1}" -f (Get-ProviderLabel $script:TunnelProvider), $script:PublicUrl) -ForegroundColor Green
+                }
+                $script:CheckNext = $now.AddSeconds(60)
+                return
+            }
+            if ($script:CheckPhase -eq "ok") {
+                # Was working: three failed checks in a row (about 3 minutes) = gone.
+                $script:CheckFailures++
+                if ($script:CheckFailures -ge 3) {
+                    Restart-Tunnel "dia chi Internet khong con mo duoc"
+                    return
+                }
+                $script:CheckNext = $now.AddSeconds(20)
+                return
+            }
+        }
+        # dns / http phase: not working yet.
+        $limit = 75
+        if (($now - $script:CheckPhaseStart).TotalSeconds -ge $limit) {
+            if ($script:CheckPhase -eq "dns") {
+                Switch-TunnelProvider "dia chi khong co tren DNS sau $limit giay" "dns"
+            } else {
+                Switch-TunnelProvider "dia chi khong mo duoc tu Internet" "unreachable"
+            }
+            return
+        }
+        $script:CheckNext = $now.AddSeconds(6)
+        return
+    }
+
+    if ($now -lt $script:CheckNext) { return }
+    try {
+        if ($script:CheckPhase -eq "dns") {
+            $hostName = ([Uri]$script:CandidateUrl).Host
+            Start-CheckRequest ("https://cloudflare-dns.com/dns-query?type=A&name={0}" -f $hostName) "application/dns-json"
+        } else {
+            Start-CheckRequest ($script:CandidateUrl + "/api/ping") "application/json"
+        }
+    } catch {
+        $script:CheckNext = $now.AddSeconds(6)
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -240,6 +472,7 @@ function Restart-Tunnel([string]$Reason) {
 
 function Invoke-TunnelWatchdog {
     $now = [DateTime]::Now
+    if ($script:TunnelEnabled -and $script:TunnelStarted) { Invoke-TunnelCheck }
     if (($now - $script:TunnelLastCheck).TotalSeconds -lt 3) { return }
     $script:TunnelLastCheck = $now
 
@@ -259,69 +492,76 @@ function Invoke-TunnelWatchdog {
     if (-not $script:TunnelEnabled) { return }
     $sinceRestart = ($now - $script:TunnelLastRestart).TotalSeconds
     if (-not $script:TunnelStarted -or -not $script:TunnelProcess) {
-        if ($sinceRestart -ge 20 -and (Find-Cloudflared)) { Restart-Tunnel "chua chay" }
+        if ($sinceRestart -ge 20 -and ((Test-ProviderAvailable "cloudflare") -or (Test-ProviderAvailable "localhostrun"))) { Restart-Tunnel "chua chay" }
         return
     }
     if ($script:TunnelProcess.HasExited) {
-        if ($sinceRestart -ge 10) { Restart-Tunnel "cloudflared da thoat" }
+        if ($sinceRestart -ge 10) {
+            # Exits right after starting, again and again: try the other service.
+            if (($now - $script:TunnelStartedAt).TotalSeconds -lt 30) { $script:QuickExits++ } else { $script:QuickExits = 0 }
+            if ($script:QuickExits -ge 3) {
+                $script:QuickExits = 0
+                Switch-TunnelProvider "chuong trinh duong ham tat ngay sau khi mo" "exited"
+            } else {
+                Restart-Tunnel ("{0} da thoat" -f (Get-ProviderLabel $script:TunnelProvider))
+            }
+        }
         return
     }
 
-    Update-PublicUrl
-    # Read only the log lines written since the last check.
-    $newText = ""
-    try {
-        if (Test-Path -LiteralPath $script:TunnelLog) {
-            $fs = New-Object System.IO.FileStream -ArgumentList $script:TunnelLog, ([System.IO.FileMode]::Open), ([System.IO.FileAccess]::Read), ([System.IO.FileShare]::ReadWrite)
-            if ($fs.Length -lt $script:TunnelLogPos) { $script:TunnelLogPos = 0 }
-            [void]$fs.Seek($script:TunnelLogPos, [System.IO.SeekOrigin]::Begin)
-            $reader = New-Object System.IO.StreamReader -ArgumentList $fs
-            $newText = $reader.ReadToEnd()
-            $script:TunnelLogPos = $fs.Length
-            $reader.Close()
-        }
-    } catch { }
+    Update-CandidateUrl
+    if ($script:TunnelProvider -eq "cloudflare") {
+        # Read only the log lines written since the last check.
+        $newText = ""
+        try {
+            if (Test-Path -LiteralPath $script:TunnelLog) {
+                $fs = New-Object System.IO.FileStream -ArgumentList $script:TunnelLog, ([System.IO.FileMode]::Open), ([System.IO.FileAccess]::Read), ([System.IO.FileShare]::ReadWrite)
+                if ($fs.Length -lt $script:TunnelLogPos) { $script:TunnelLogPos = 0 }
+                [void]$fs.Seek($script:TunnelLogPos, [System.IO.SeekOrigin]::Begin)
+                $reader = New-Object System.IO.StreamReader -ArgumentList $fs
+                $newText = $reader.ReadToEnd()
+                $script:TunnelLogPos = $fs.Length
+                $reader.Close()
+            }
+        } catch { }
 
-    if ($newText) {
-        $lastOk = $newText.LastIndexOf("Registered tunnel connection")
-        $lastBad = [Math]::Max($newText.LastIndexOf("Tunnel not found"), $newText.LastIndexOf("Unauthorized"))
-        if ($lastBad -gt $lastOk) {
-            # Tunnel deleted by Cloudflare: it never comes back, restart right away.
-            if ($sinceRestart -ge 10) { Restart-Tunnel "Cloudflare da xoa duong ham" }
+        if ($newText) {
+            $lastOk = $newText.LastIndexOf("Registered tunnel connection")
+            $lastBad = [Math]::Max($newText.LastIndexOf("Tunnel not found"), $newText.LastIndexOf("Unauthorized"))
+            if ($lastBad -gt $lastOk) {
+                # Tunnel deleted by Cloudflare: it never comes back, restart right away.
+                if ($sinceRestart -ge 10) { Restart-Tunnel "Cloudflare da xoa duong ham" }
+                return
+            }
+            $lastErr = [Math]::Max($newText.LastIndexOf(" ERR "), $newText.LastIndexOf("Retrying connection"))
+            if ($lastOk -gt $lastErr -and $lastOk -ge 0) {
+                $script:TunnelErrorSince = [DateTime]::MinValue
+            } elseif ($lastErr -ge 0 -and $script:TunnelErrorSince -eq [DateTime]::MinValue) {
+                $script:TunnelErrorSince = $now
+            }
+        }
+        if ($script:TunnelErrorSince -ne [DateTime]::MinValue -and ($now - $script:TunnelErrorSince).TotalSeconds -ge 120 -and $sinceRestart -ge 60) {
+            Restart-Tunnel "mat ket noi qua lau"
             return
         }
-        $lastErr = [Math]::Max($newText.LastIndexOf(" ERR "), $newText.LastIndexOf("Retrying connection"))
-        if ($lastOk -gt $lastErr -and $lastOk -ge 0) {
-            $script:TunnelErrorSince = [DateTime]::MinValue
-        } elseif ($lastErr -ge 0 -and $script:TunnelErrorSince -eq [DateTime]::MinValue) {
-            $script:TunnelErrorSince = $now
-        }
     }
 
-    # No address after 45 s, or connection errors for 2 minutes: start over.
-    if (-not $script:PublicUrl -and ($now - $script:TunnelStartedAt).TotalSeconds -ge 45 -and $sinceRestart -ge 45) {
-        Restart-Tunnel "khong lay duoc dia chi"
-        return
-    }
-    if ($script:TunnelErrorSince -ne [DateTime]::MinValue -and ($now - $script:TunnelErrorSince).TotalSeconds -ge 120 -and $sinceRestart -ge 60) {
-        Restart-Tunnel "mat ket noi qua lau"
+    # No address printed after 45 s: start over with the other service.
+    if (-not $script:CandidateUrl -and ($now - $script:TunnelStartedAt).TotalSeconds -ge 45 -and $sinceRestart -ge 45) {
+        Switch-TunnelProvider "khong lay duoc dia chi" "noaddress"
     }
 }
 
 $TunnelStarted = $false
 if ($TunnelEnabled) { $TunnelStarted = Start-Tunnel }
 if ($TunnelStarted) {
-    Write-Host " - Dang mo duong ham Internet (Cloudflare)..." -ForegroundColor Gray
-    for ($i = 0; $i -lt 60 -and -not $PublicUrl; $i++) {
-        Start-Sleep -Milliseconds 250
-        Update-PublicUrl
-    }
+    Write-Host (" - Dang mo duong ham Internet ({0})..." -f (Get-ProviderLabel $TunnelProvider)) -ForegroundColor Gray
 }
 
 # ---------------------------------------------------------------------------
 # Shared state (kept in memory + persisted so a server restart does not lose it)
 # ---------------------------------------------------------------------------
-$ServerVersion = 6
+$ServerVersion = 7
 $StateFile = Join-Path $DataFull "_server-state.json"
 $StateJson = ""
 $StateUpdatedAt = 0
@@ -571,14 +811,11 @@ Write-Host " - Teacher page (PC) : $LocalUrl" -ForegroundColor Yellow
 Write-Host " - LAN address       : $LanUrl (cung Wi-Fi)" -ForegroundColor Green
 if (-not $TunnelEnabled) {
     Write-Host " - Che do 4G dang TAT: sinh vien phai cung Wi-Fi. Bat lai trong Cai dat tren trang giang vien." -ForegroundColor DarkYellow
-} elseif ($PublicUrl) {
-    Write-Host " - Internet address  : $PublicUrl" -ForegroundColor Green
-    Write-Host "   Sinh vien dung 4G hay Wi-Fi nao cung diem danh duoc." -ForegroundColor Gray
 } elseif ($TunnelStarted) {
-    Write-Host " - Internet address  : dang cho Cloudflare, trang giang vien se tu cap nhat." -ForegroundColor DarkYellow
+    Write-Host " - Internet address  : dang mo va kiem tra, trang giang vien se tu cap nhat." -ForegroundColor DarkYellow
+    Write-Host "   Khi san sang, sinh vien dung 4G hay Wi-Fi nao cung diem danh duoc." -ForegroundColor Gray
 } else {
-    Write-Host " [!] Chua co cloudflared: sinh vien phai cung Wi-Fi voi may nay." -ForegroundColor DarkYellow
-    Write-Host "     Cai 1 lan de SV dung 4G/mang bat ky: winget install --id Cloudflare.cloudflared" -ForegroundColor DarkYellow
+    Write-Host " [!] Khong mo duoc duong ham Internet: sinh vien phai cung Wi-Fi voi may nay." -ForegroundColor DarkYellow
 }
 Write-Host " - Keep this window open. Press Ctrl + C to stop the server." -ForegroundColor Gray
 if ($LanIp -eq "localhost") {
@@ -595,13 +832,18 @@ if (-not $NoBrowser) {
 # ---------------------------------------------------------------------------
 try {
 while ($true) {
-    if (-not $Listener.Pending()) {
+    $fromTunnelPort = $false
+    if ($Listener.Pending()) {
+        $client = $Listener.AcceptTcpClient()
+    } elseif ($TunnelListener.Pending()) {
+        # Everything on this port was forwarded by the Internet tunnel.
+        $client = $TunnelListener.AcceptTcpClient()
+        $fromTunnelPort = $true
+    } else {
         try { Invoke-TunnelWatchdog } catch { }
         Start-Sleep -Milliseconds 30
         continue
     }
-
-    $client = $Listener.AcceptTcpClient()
     $stream = $null
     try {
         $stream = $client.GetStream()
@@ -616,11 +858,12 @@ while ($true) {
             # Loopback, or the PC's own LAN address (teacher opened http://<LAN-IP>:port on this PC).
             $fromThisPc = [System.Net.IPAddress]::IsLoopback($remoteIp) -or $remoteIp.Equals($client.Client.LocalEndPoint.Address)
         } catch { }
+        if ($fromTunnelPort) { $fromThisPc = $false }
 
         $method = $request.Method
         $path = $request.Path
         $body = $request.Body
-        $viaTunnel = [bool]$request.ViaTunnel
+        $viaTunnel = [bool]$request.ViaTunnel -or $fromTunnelPort
 
         # Only the teacher's own PC may change the class list or collect check-ins:
         # never through the Internet tunnel, never from a student's phone on the same Wi-Fi.
@@ -642,6 +885,9 @@ while ($true) {
             Save-Settings
             if ($wantOn) {
                 if ((Get-TunnelStatus) -ne "ready") {
+                    # Switching off and on = "try again", starting with Cloudflare.
+                    $TunnelProvider = "cloudflare"
+                    $TunnelIssue = ""
                     $TunnelLastRestart = [DateTime]::Now
                     Stop-Tunnel
                     $TunnelStarted = Start-Tunnel
@@ -653,8 +899,13 @@ while ($true) {
             continue
         }
 
+        if ($path -eq "/api/ping") {
+            # Used by the server itself to check that its Internet address reaches it.
+            Send-Json $stream 200 ([ordered]@{ ok = $true; instance = $InstanceId })
+            continue
+        }
+
         if ($path -eq "/api/info") {
-            Update-PublicUrl
             Send-Json $stream 200 ([ordered]@{
                 ok = $true
                 version = $ServerVersion
@@ -662,6 +913,9 @@ while ($true) {
                 publicUrl = $PublicUrl
                 tunnelEnabled = $TunnelEnabled
                 tunnel = (Get-TunnelStatus)
+                tunnelProvider = (Get-ProviderLabel $TunnelProvider)
+                tunnelIssue = $TunnelIssue
+                candidateUrl = $CandidateUrl
                 isTeacherPc = ($fromThisPc -and -not $viaTunnel)
                 localUrl = $LocalUrl
                 port = $Port
@@ -798,5 +1052,6 @@ while ($true) {
 }
 } finally {
     try { $Listener.Stop() } catch { }
+    try { $TunnelListener.Stop() } catch { }
     Stop-Tunnel
 }

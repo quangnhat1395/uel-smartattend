@@ -2657,15 +2657,22 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
     // Quay lại trang Giảng viên từ Cổng Sinh viên
   }
 
+  function isLocalHostname() {
+    const h = window.location.hostname;
+    return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
+  }
+
+  // Mặc định KHÓA khi không chắc chắn (mạng 4G chậm/lỗi không được làm lộ trang giảng viên).
   async function isTeacherPc() {
+    if (/\.trycloudflare\.com$/i.test(window.location.hostname)) return false;
     try {
       const resp = await fetch('/api/info', { cache: 'no-store' });
-      if (!resp.ok) return true;
+      if (!resp.ok) return isLocalHostname();
       const info = await resp.json();
-      // Server cũ không có trường này: giữ cách cũ.
-      return !(info && info.isTeacherPc === false);
+      if (info && typeof info.isTeacherPc === 'boolean') return info.isTeacherPc;
+      return isLocalHostname();
     } catch (_) {
-      return true; // Không có server (mở file trực tiếp): không có gì để bảo vệ.
+      return isLocalHostname();
     }
   }
 
@@ -2698,6 +2705,7 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
         showTeacherLockedScreen();
         return;
       }
+      if (document.documentElement) document.documentElement.classList.remove('auth-pending');
       renderAllTeacherUI();
       checkLocalLanServer();
       startServerPolling();

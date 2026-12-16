@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>UEL SmartAttend - Quản Lý Lớp &amp; Điểm Danh QR Động</title>
   <link rel="stylesheet" href="styles.css" />
+  <script>
+    // Ẩn giao diện giảng viên tới khi xác nhận đây là máy chạy phần mềm (tránh lộ giao diện trên điện thoại).
+    (function () {
+      var q = window.location.search || '';
+      var h = window.location.hostname;
+      var local = window.location.protocol === 'file:' || h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
+      if (!/[?&]mode=student(&|$)/.test(q) && !local) document.documentElement.className += ' auth-pending';
+    })();
+  </script>
+  <style>.auth-pending #teacherApp { display: none !important; }</style>
   <!-- Không cần Internet: bộ đọc Excel .xlsx/CSV được tích hợp sẵn trong import-parser.js -->
 </head>
 <body>

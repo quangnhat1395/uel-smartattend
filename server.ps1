@@ -776,7 +776,15 @@ while ($true) {
             })
         }
         else {
-            Send-StaticFile $stream $path $viaTunnel
+            # The teacher page (index.html without ?mode=student) is only for this PC. Phones on
+            # 4G or on the same Wi-Fi get a lock page instead - decided here, not in the browser.
+            $isPagePath = ($path -eq "/" -or $path -eq "/index.html")
+            $isStudentPage = ("&" + $request.Query + "&") -match '&mode=student&'
+            if ($isPagePath -and -not $isStudentPage -and ($viaTunnel -or -not $fromThisPc)) {
+                Send-StaticFile $stream "/locked.html" $viaTunnel
+            } else {
+                Send-StaticFile $stream $path $viaTunnel
+            }
         }
     } catch {
         # Keep serving; a broken connection must not kill the server.

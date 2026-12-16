@@ -22,7 +22,7 @@ $ExePath = Join-Path $Dist "UEL-SmartAttend.exe"
 
 # Files the app needs at run time (tests, promo material and Others\ are not shipped).
 $AppFiles = @(
-    "index.html", "styles.css", "app.js",
+    "index.html", "locked.html", "styles.css", "app.js",
     "qr-generator.js", "qr-token.js", "import-parser.js", "xlsx-writer.js",
     "attendance-core.js", "stats-engine.js", "excel-export.js",
     "server.ps1", "sample-class.csv", "HUONG-DAN-SU-DUNG.md",

@@ -125,24 +125,23 @@ static class Launcher
         if (!File.Exists(marker))
         {
             Console.WriteLine("Dang chuan bi phan mem (chi lan dau cua moi phien ban)...");
-            string temp = appDir + ".tmp";
-            if (Directory.Exists(temp)) Directory.Delete(temp, true);
-            Directory.CreateDirectory(temp);
+            // Giải nén thẳng vào thư mục phiên bản, ghi dấu ".extracted" sau cùng: không đổi tên
+            // thư mục, vì phần mềm diệt virus thường giữ khóa cloudflared.exe vừa giải nén
+            // (đổi tên khi đó sẽ báo "Access to the path ... is denied").
+            Directory.CreateDirectory(appDir);
             using (var ms = new MemoryStream(zip))
             using (var archive = new ZipArchive(ms, ZipArchiveMode.Read))
             {
-                string tempFull = Path.GetFullPath(temp) + Path.DirectorySeparatorChar;
+                string appFull = Path.GetFullPath(appDir) + Path.DirectorySeparatorChar;
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
-                    string dest = Path.GetFullPath(Path.Combine(temp, entry.FullName));
-                    if (!dest.StartsWith(tempFull, StringComparison.OrdinalIgnoreCase)) continue;
+                    string dest = Path.GetFullPath(Path.Combine(appDir, entry.FullName));
+                    if (!dest.StartsWith(appFull, StringComparison.OrdinalIgnoreCase)) continue;
                     if (entry.FullName.EndsWith("/")) { Directory.CreateDirectory(dest); continue; }
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                    entry.ExtractToFile(dest, true);
+                    ExtractWithRetry(entry, dest);
                 }
             }
-            if (Directory.Exists(appDir)) Directory.Delete(appDir, true);
-            Directory.Move(temp, appDir);
             File.WriteAllText(marker, DateTime.Now.ToString("o"));
         }
 
@@ -152,6 +151,35 @@ static class Launcher
             try { Directory.Delete(old, true); } catch { /* phiên bản cũ có thể đang được dùng */ }
         }
         return appDir;
+    }
+
+    /// File có thể đang bị khóa (diệt virus đang quét, bản cũ còn chạy): thử lại vài lần.
+    /// Nếu file đích giống hệt rồi thì bỏ qua.
+    static void ExtractWithRetry(ZipArchiveEntry entry, string dest)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                if (File.Exists(dest) && new FileInfo(dest).Length == entry.Length && SameContent(entry, dest)) return;
+                entry.ExtractToFile(dest, true);
+                return;
+            }
+            catch (IOException) { if (attempt >= 20) throw; }
+            catch (UnauthorizedAccessException) { if (attempt >= 20) throw; }
+            System.Threading.Thread.Sleep(500);
+        }
+    }
+
+    static bool SameContent(ZipArchiveEntry entry, string path)
+    {
+        using (var sha = SHA256.Create())
+        {
+            byte[] a, b;
+            using (Stream s = entry.Open()) a = sha.ComputeHash(s);
+            using (Stream f = File.OpenRead(path)) b = sha.ComputeHash(f);
+            return Convert.ToBase64String(a) == Convert.ToBase64String(b);
+        }
     }
 
     static void Pause()

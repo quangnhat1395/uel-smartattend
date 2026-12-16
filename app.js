@@ -220,6 +220,10 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
 
   // ================== LƯU & ĐỒNG BỘ DỮ LIỆU ==================
   function saveState() {
+    // Trang sinh viên chạy qua server chỉ giữ bản danh sách rút gọn (không có kết quả điểm danh).
+    // Nếu mở form SV trên chính máy giảng viên mà ghi bản này vào localStorage, tab giảng viên sẽ nạp
+    // lại nó rồi đẩy lên server → mất hết kết quả điểm danh trước đó. Vì vậy không ghi gì cả.
+    if (state.isStudentMode && !isFileMode()) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         classes: state.classes,
@@ -299,8 +303,9 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
     state.lastHighlightedMssv = res.student.mssv;
     saveState();
 
-    // Phát thông báo sang các tab khác trên cùng trình duyệt
-    if (broadcastChannel) {
+    // Phát thông báo sang các tab khác trên cùng trình duyệt (chỉ khi không có server:
+    // có server thì máy giảng viên nhận điểm danh qua /api/checkins-poll).
+    if (broadcastChannel && !(state.isStudentMode && !isFileMode())) {
       broadcastChannel.postMessage({
         type: 'CHECKIN_SUCCESS',
         classId: res.cls.id,
@@ -1905,9 +1910,10 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
     const map = {
       ready: ['good', '🟢 Đang bật • Địa chỉ Internet: ' + (info.publicUrl || '')],
       starting: ['wait', '🟡 Đang mở địa chỉ Internet… (thường mất 5–15 giây)'],
+      reconnecting: ['wait', '🟡 Mạng máy tính đang chập chờn — đang tự kết nối lại. Nếu quá 2 phút, phần mềm sẽ tự mở địa chỉ mới và mã QR tự cập nhật.'],
       off: ['off', '⚪ Đang tắt • Mã QR dùng địa chỉ Wi-Fi: ' + (info.lanUrl || '')],
       missing: ['bad', '🟠 Không tìm thấy cloudflared.exe — sinh viên phải cùng Wi-Fi.'],
-      error: ['bad', '🟠 Không mở được địa chỉ Internet (máy tính có đang vào được Internet không?). Tắt rồi bật lại để thử lại.']
+      error: ['bad', '🟠 Chưa mở được địa chỉ Internet (máy tính có đang vào được Internet không?). Phần mềm đang tự thử lại; cũng có thể tắt rồi bật lại.']
     };
     const entry = map[info.tunnel] || map.error;
     text.className = 'tunnel-status tunnel-' + entry[0];
@@ -1969,7 +1975,7 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
         if (versionOk) {
           if (info.publicUrl) {
             setLanStatus('🟢 Sinh viên dùng 4G/Wi-Fi bất kỳ: <strong>' + esc(info.publicUrl) + '</strong>');
-          } else if (info.tunnel === 'starting') {
+          } else if (info.tunnel === 'starting' || info.tunnel === 'reconnecting') {
             setLanStatus('🟡 Server LAN: <strong>' + esc(info.lanUrl) + '</strong> • đang mở địa chỉ Internet…');
           } else if (info.tunnel === 'off') {
             setLanStatus('🟢 Server LAN: <strong>' + esc(info.lanUrl) + '</strong> • chế độ 4G đang tắt, SV phải cùng Wi-Fi');
@@ -2118,6 +2124,9 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
     // Định kỳ đẩy lại danh sách lớp: nếu server vừa khởi động lại hoặc điện thoại
     // vào muộn, dữ liệu vẫn có sẵn mà không cần thao tác gì trên máy giảng viên.
     setInterval(function () { scheduleStateSync(true); }, 20000);
+
+    // Theo dõi đường hầm Internet: nếu mạng rớt và server mở địa chỉ mới, mã QR tự đổi theo.
+    setInterval(function () { if (!serverInfoTimerId) checkLocalLanServer(); }, 10000);
 
     setInterval(async function () {
       try {

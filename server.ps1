@@ -153,6 +153,9 @@ function Start-Tunnel {
             -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://localhost:$Port") `
             -RedirectStandardError $script:TunnelLog -WindowStyle Hidden -PassThru
         try { Set-Content -LiteralPath $TunnelPidFile -Value $script:TunnelProcess.Id } catch { }
+        $script:TunnelStartedAt = [DateTime]::Now
+        $script:TunnelLogPos = 0
+        $script:TunnelErrorSince = [DateTime]::MinValue
         return $true
     } catch {
         Write-Host (" [!] Khong chay duoc cloudflared: {0}" -f $_.Exception.Message) -ForegroundColor DarkYellow
@@ -203,13 +206,106 @@ function Stop-Tunnel {
 
 function Get-TunnelStatus {
     if (-not $script:TunnelEnabled) { return "off" }
-    if ($script:PublicUrl) { return "ready" }
+    if ($script:PublicUrl) {
+        if ($script:TunnelErrorSince -ne [DateTime]::MinValue -and ([DateTime]::Now - $script:TunnelErrorSince).TotalSeconds -ge 10) { return "reconnecting" }
+        return "ready"
+    }
     if ($script:TunnelStarted) {
         if ($script:TunnelProcess -and $script:TunnelProcess.HasExited) { return "error" }
         return "starting"
     }
     if (-not (Find-Cloudflared)) { return "missing" }
     return "error"
+}
+
+# ---------------------------------------------------------------------------
+# Tunnel watchdog. When the PC loses Internet for a minute (weak school Wi-Fi,
+# laptop sleep, switching networks) Cloudflare deletes the quick tunnel and
+# cloudflared keeps retrying "Tunnel not found" forever. Restart it so a new
+# address is issued; the teacher page then puts the new address in the QR.
+# ---------------------------------------------------------------------------
+$TunnelStartedAt = [DateTime]::MinValue
+$TunnelLogPos = 0
+$TunnelLastCheck = [DateTime]::MinValue
+$TunnelLastRestart = [DateTime]::MinValue
+$TunnelErrorSince = [DateTime]::MinValue
+$LanLastCheck = [DateTime]::Now
+
+function Restart-Tunnel([string]$Reason) {
+    Write-Host (" [!] Duong ham Internet bi ngat ({0}) - dang mo lai..." -f $Reason) -ForegroundColor DarkYellow
+    Stop-Tunnel
+    $script:TunnelLastRestart = [DateTime]::Now
+    $script:TunnelStarted = Start-Tunnel
+}
+
+function Invoke-TunnelWatchdog {
+    $now = [DateTime]::Now
+    if (($now - $script:TunnelLastCheck).TotalSeconds -lt 3) { return }
+    $script:TunnelLastCheck = $now
+
+    # Network changed (new Wi-Fi): refresh the LAN address shown to the teacher.
+    if (($now - $script:LanLastCheck).TotalSeconds -ge 30) {
+        $script:LanLastCheck = $now
+        try {
+            $ip = Get-LanIp
+            if ($ip -and $ip -ne $script:LanIp) {
+                $script:LanIp = $ip
+                $script:LanUrl = "http://${ip}:$($script:Port)"
+                Write-Host (" - Mang da doi, dia chi LAN moi: {0}" -f $script:LanUrl) -ForegroundColor Gray
+            }
+        } catch { }
+    }
+
+    if (-not $script:TunnelEnabled) { return }
+    $sinceRestart = ($now - $script:TunnelLastRestart).TotalSeconds
+    if (-not $script:TunnelStarted -or -not $script:TunnelProcess) {
+        if ($sinceRestart -ge 20 -and (Find-Cloudflared)) { Restart-Tunnel "chua chay" }
+        return
+    }
+    if ($script:TunnelProcess.HasExited) {
+        if ($sinceRestart -ge 10) { Restart-Tunnel "cloudflared da thoat" }
+        return
+    }
+
+    Update-PublicUrl
+    # Read only the log lines written since the last check.
+    $newText = ""
+    try {
+        if (Test-Path -LiteralPath $script:TunnelLog) {
+            $fs = New-Object System.IO.FileStream -ArgumentList $script:TunnelLog, ([System.IO.FileMode]::Open), ([System.IO.FileAccess]::Read), ([System.IO.FileShare]::ReadWrite)
+            if ($fs.Length -lt $script:TunnelLogPos) { $script:TunnelLogPos = 0 }
+            [void]$fs.Seek($script:TunnelLogPos, [System.IO.SeekOrigin]::Begin)
+            $reader = New-Object System.IO.StreamReader -ArgumentList $fs
+            $newText = $reader.ReadToEnd()
+            $script:TunnelLogPos = $fs.Length
+            $reader.Close()
+        }
+    } catch { }
+
+    if ($newText) {
+        $lastOk = $newText.LastIndexOf("Registered tunnel connection")
+        $lastBad = [Math]::Max($newText.LastIndexOf("Tunnel not found"), $newText.LastIndexOf("Unauthorized"))
+        if ($lastBad -gt $lastOk) {
+            # Tunnel deleted by Cloudflare: it never comes back, restart right away.
+            if ($sinceRestart -ge 10) { Restart-Tunnel "Cloudflare da xoa duong ham" }
+            return
+        }
+        $lastErr = [Math]::Max($newText.LastIndexOf(" ERR "), $newText.LastIndexOf("Retrying connection"))
+        if ($lastOk -gt $lastErr -and $lastOk -ge 0) {
+            $script:TunnelErrorSince = [DateTime]::MinValue
+        } elseif ($lastErr -ge 0 -and $script:TunnelErrorSince -eq [DateTime]::MinValue) {
+            $script:TunnelErrorSince = $now
+        }
+    }
+
+    # No address after 45 s, or connection errors for 2 minutes: start over.
+    if (-not $script:PublicUrl -and ($now - $script:TunnelStartedAt).TotalSeconds -ge 45 -and $sinceRestart -ge 45) {
+        Restart-Tunnel "khong lay duoc dia chi"
+        return
+    }
+    if ($script:TunnelErrorSince -ne [DateTime]::MinValue -and ($now - $script:TunnelErrorSince).TotalSeconds -ge 120 -and $sinceRestart -ge 60) {
+        Restart-Tunnel "mat ket noi qua lau"
+    }
 }
 
 $TunnelStarted = $false
@@ -500,6 +596,7 @@ if (-not $NoBrowser) {
 try {
 while ($true) {
     if (-not $Listener.Pending()) {
+        try { Invoke-TunnelWatchdog } catch { }
         Start-Sleep -Milliseconds 30
         continue
     }
@@ -539,7 +636,8 @@ while ($true) {
             $TunnelEnabled = $wantOn
             Save-Settings
             if ($wantOn) {
-                if (-not $TunnelStarted -or ($TunnelProcess -and $TunnelProcess.HasExited)) {
+                if ((Get-TunnelStatus) -ne "ready") {
+                    $TunnelLastRestart = [DateTime]::Now
                     Stop-Tunnel
                     $TunnelStarted = Start-Tunnel
                 }

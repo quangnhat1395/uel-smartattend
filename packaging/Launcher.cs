@@ -56,15 +56,34 @@ static class Launcher
         string dataDir = Path.Combine(root, "data");
         Directory.CreateDirectory(dataDir);
 
-        string appDir;
-        try
+        // Mã chương trình (không phải dữ liệu) có thể giải nén ở chỗ khác nếu chỗ đầu bị chặn ghi
+        // (diệt virus, quyền thư mục...). Dữ liệu lớp vẫn luôn ở dataDir.
+        var appRoots = new System.Collections.Generic.List<string> { root };
+        appRoots.Add(Path.Combine(Path.GetTempPath(), AppName));
+        try { appRoots.Add(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, AppName + "-app")); } catch { }
+
+        string appDir = null;
+        var errors = new System.Text.StringBuilder();
+        foreach (string candidate in appRoots)
         {
-            appDir = ExtractApp(root);
+            try
+            {
+                Directory.CreateDirectory(candidate);
+                appDir = ExtractApp(candidate);
+                break;
+            }
+            catch (Exception ex)
+            {
+                errors.AppendLine(" - " + candidate + ": " + ex.GetType().Name + ": " + ex.Message);
+                if (appDir == null && candidate != appRoots[appRoots.Count - 1])
+                    Console.WriteLine("Khong giai nen duoc vao " + candidate + " - thu cho khac...");
+            }
         }
-        catch (Exception ex)
+        if (appDir == null)
         {
             Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine("Khong giai nen duoc phan mem: " + ex.Message);
+            Console.WriteLine("Khong giai nen duoc phan mem:");
+            Console.WriteLine(errors.ToString());
             Console.ResetColor();
             Pause();
             return 1;

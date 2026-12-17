@@ -270,6 +270,9 @@ dạng `https://xxxx.free.pinggy.net`. Khi dùng Pinggy:
 - Đường hầm miễn phí chỉ dùng được 60 phút, nên phần mềm **tự gia hạn ở phút ~54**: mở địa chỉ
   mới, kiểm tra xong mới đổi mã QR, địa chỉ cũ vẫn chạy thêm 3 phút cho sinh viên đang nhập dở.
   Sau khi đổi, sinh viên mới quét có thể gặp lại trang cảnh báo một lần.
+- **Luôn ưu tiên Cloudflare:** trong lúc dùng Pinggy, cứ khoảng 5 phút phần mềm lại thử mở
+  Cloudflare (Pinggy vẫn chạy bình thường trong lúc thử). Cloudflare ổn lại thì mã QR tự chuyển về
+  Cloudflare; địa chỉ Pinggy chạy thêm 3 phút cho sinh viên đang nhập dở rồi tắt.
 
 ### Bật / tắt chế độ 4G
 

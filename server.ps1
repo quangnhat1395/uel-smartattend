@@ -210,8 +210,13 @@ function Start-Tunnel([switch]$Rotate) {
     if ($Rotate) {
         Stop-RetiringTunnel
         $script:RetiringProcess = $script:TunnelProcess
+        $script:RetiringProvider = $script:RotateFromProvider
+        $script:RetiringStartedAt = $script:TunnelStartedAt
+        $script:RetiringLog = $script:TunnelLog
         $script:RetireAt = [DateTime]::MaxValue
     } else {
+        $script:RotateFromProvider = ""
+
         Stop-OldTunnel
     }
     Reset-TunnelCheck ([bool]$Rotate)
@@ -251,8 +256,14 @@ function Start-Tunnel([switch]$Rotate) {
                 $env:SSH_ASKPASS_REQUIRE = $oldAskReq
             }
         } else {
+            $cfArgs = @("tunnel", "--no-autoupdate", "--url", "http://$target")
+            if ($script:TestBreakCloudflare -gt 0) {
+                # Test knob only: an address is issued but never connects (like a Cloudflare outage).
+                $script:TestBreakCloudflare--
+                $cfArgs = @("tunnel", "--no-autoupdate", "--edge", "127.0.0.1:9", "--url", "http://$target")
+            }
             $script:TunnelProcess = Start-Process -FilePath (Find-Cloudflared) `
-                -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://$target") `
+                -ArgumentList $cfArgs `
                 -RedirectStandardError $script:TunnelLog -WindowStyle Hidden -PassThru
         }
         try {
@@ -380,6 +391,19 @@ $CheckFailures = 0
 $QuickExits = 0
 $RotateAfter = [DateTime]::MinValue
 $RotateMinutes = 54
+# While Pinggy is the fallback, try Cloudflare again this often and go back to it when it works.
+$CloudflareRetryMinutes = 5
+if ($env:UEL_CLOUDFLARE_RETRY_MINUTES -match '^\d+(\.\d+)?$') { $CloudflareRetryMinutes = [double]$env:UEL_CLOUDFLARE_RETRY_MINUTES }
+$NextCloudflareRetry = [DateTime]::MaxValue
+# Test knob: the first N Cloudflare starts get an address that never connects.
+$TestBreakCloudflare = 0
+if ($env:UEL_TEST_BREAK_CLOUDFLARE -match '^\d+$') { $TestBreakCloudflare = [int]$env:UEL_TEST_BREAK_CLOUDFLARE }
+# Rotation: the working tunnel keeps serving while a new one ("Rotate") is checked.
+# RetiringProvider/StartedAt let a failed rotation put the old tunnel back exactly as it was.
+$RotateFromProvider = ""
+$RetiringProvider = ""
+$RetiringStartedAt = [DateTime]::MinValue
+$RetiringLog = ""
 # Test knob: renew sooner (e.g. UEL_TUNNEL_ROTATE_MINUTES=1) to check the renewal without waiting an hour.
 if ($env:UEL_TUNNEL_ROTATE_MINUTES -match '^\d+(\.\d+)?$') { $RotateMinutes = [double]$env:UEL_TUNNEL_ROTATE_MINUTES }
 
@@ -427,10 +451,65 @@ function Switch-TunnelProvider([string]$Reason, [string]$Issue) {
     $from = $script:TunnelProvider
     $to = Get-OtherProvider $from
     if (Test-ProviderAvailable $to) { $script:TunnelProvider = $to }
+    if ($script:TunnelProvider -eq "pinggy") {
+        $script:NextCloudflareRetry = [DateTime]::Now.AddMinutes($script:CloudflareRetryMinutes)
+    } else {
+        $script:NextCloudflareRetry = [DateTime]::MaxValue
+    }
     Write-Host (" [!] {0}: {1}. Chuyen sang {2}..." -f (Get-ProviderLabel $from), $Reason, (Get-ProviderLabel $script:TunnelProvider)) -ForegroundColor DarkYellow
     Stop-Tunnel
     $script:TunnelLastRestart = [DateTime]::Now
     $script:TunnelStarted = Start-Tunnel
+}
+
+# The service behind the address in the QR code (during a rotation: the old one).
+function Get-ServingProvider {
+    if ((Test-RotationPending) -and $script:RetiringProvider) { return $script:RetiringProvider }
+    return $script:TunnelProvider
+}
+
+# A new tunnel is being checked while the previous, working one still serves.
+function Test-RotationPending {
+    return [bool]($script:RetiringProcess -and $script:PublicUrl -and $script:RetireAt -eq [DateTime]::MaxValue)
+}
+
+# The new tunnel failed: stop it and put the working one back as it was.
+function Undo-Rotation([string]$Reason) {
+    $now = [DateTime]::Now
+    $tried = $script:TunnelProvider
+    if (-not $script:RetiringProcess) {
+        # The new tunnel never started: the working one is still TunnelProcess.
+        if ($script:RotateFromProvider) { $script:TunnelProvider = $script:RotateFromProvider }
+        $script:RetiringLog = $script:TunnelLog
+    } else {
+        if ($script:TunnelProcess -and $script:TunnelProcess.Id -ne $script:RetiringProcess.Id) {
+            try { Stop-Process -Id $script:TunnelProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
+        }
+        $script:TunnelProcess = $script:RetiringProcess
+        $script:TunnelProvider = $script:RetiringProvider
+        $script:TunnelStartedAt = $script:RetiringStartedAt
+    }
+    $script:RotateFromProvider = ""
+    $script:RetiringProcess = $null
+    $script:RetireAt = [DateTime]::MaxValue
+    $script:CandidateUrl = $script:PublicUrl
+    $script:CheckPhase = "ok"
+    $script:CheckFailures = 0
+    $script:CheckNext = $now.AddSeconds(30)
+    $script:TunnelErrLog = ""
+    if ($script:TunnelProvider -eq "pinggy") {
+        $script:TunnelErrLog = [System.IO.Path]::ChangeExtension($script:RetiringLog, ".err.log")
+    }
+    $script:TunnelLog = $script:RetiringLog
+    $script:TunnelLogPos = 0
+    try { Set-Content -LiteralPath $TunnelPidFile -Value $script:TunnelProcess.Id } catch { }
+    if ($tried -eq "cloudflare" -and $script:TunnelProvider -eq "pinggy") {
+        $script:NextCloudflareRetry = $now.AddMinutes($script:CloudflareRetryMinutes)
+        Write-Host (" [!] Cloudflare van loi ({0}). Tiep tuc dung Pinggy, thu lai sau {1} phut." -f $Reason, $script:CloudflareRetryMinutes) -ForegroundColor DarkYellow
+    } else {
+        $script:RotateAfter = $now.AddMinutes(1)
+        Write-Host (" [!] Gia han duong ham {0} chua duoc ({1}), thu lai sau 1 phut..." -f (Get-ProviderLabel $script:TunnelProvider), $Reason) -ForegroundColor DarkYellow
+    }
 }
 
 function Invoke-TunnelCheck {
@@ -458,6 +537,7 @@ function Invoke-TunnelCheck {
                     $script:PublicUrl = $script:CandidateUrl
                     # Students who opened the old address keep it for their fill time: close it in 3 minutes.
                     if ($script:RetiringProcess) { $script:RetireAt = $now.AddMinutes(3) }
+                    if ($script:TunnelProvider -eq "cloudflare") { $script:NextCloudflareRetry = [DateTime]::MaxValue }
                     $script:TunnelIssue = ""
                     $script:QuickExits = 0
                     Write-Host (" - Dia chi Internet da san sang ({0}): {1}" -f (Get-ProviderLabel $script:TunnelProvider), $script:PublicUrl) -ForegroundColor Green
@@ -478,17 +558,8 @@ function Invoke-TunnelCheck {
         }
         # dns / http phase: not working yet.
         $limit = 75
-        if (($now - $script:CheckPhaseStart).TotalSeconds -ge $limit -and $script:RetiringProcess -and $script:PublicUrl) {
-            # Renewal failed but the old tunnel still works: keep it and try renewing again soon.
-            Write-Host " [!] Gia han duong ham Pinggy chua duoc, thu lai sau 1 phut..." -ForegroundColor DarkYellow
-            try { Stop-Process -Id $script:TunnelProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
-            $script:TunnelProcess = $script:RetiringProcess
-            $script:RetiringProcess = $null
-            $script:RetireAt = [DateTime]::MaxValue
-            $script:CandidateUrl = $script:PublicUrl
-            $script:CheckPhase = "ok"
-            $script:CheckNext = $now.AddSeconds(60)
-            $script:RotateAfter = $now.AddMinutes(1)
+        if (($now - $script:CheckPhaseStart).TotalSeconds -ge $limit -and (Test-RotationPending)) {
+            Undo-Rotation "dia chi moi khong mo duoc tu Internet"
             return
         }
         if (($now - $script:CheckPhaseStart).TotalSeconds -ge $limit) {
@@ -557,15 +628,47 @@ function Invoke-TunnelWatchdog {
 
     if (-not $script:TunnelEnabled) { return }
     if ($script:RetiringProcess -and $now -ge $script:RetireAt) { Stop-RetiringTunnel }
-    # Free Pinggy tunnels end after 60 minutes: renew at about 54 minutes, with overlap.
-    if ($script:TunnelProvider -eq "pinggy" -and $script:TunnelStarted -and $script:PublicUrl -and
-        -not $script:RetiringProcess -and $script:TunnelProcess -and -not $script:TunnelProcess.HasExited -and
-        ($now - $script:TunnelStartedAt).TotalMinutes -ge $script:RotateMinutes -and $now -ge $script:RotateAfter) {
-        Write-Host " - Gia han duong ham Pinggy (moi duong ham mien phi dung 60 phut)..." -ForegroundColor Gray
-        $keepStartedAt = $script:TunnelStartedAt
-        $script:TunnelStarted = Start-Tunnel -Rotate
-        if (-not $script:TunnelStarted) { $script:TunnelStartedAt = $keepStartedAt }
+
+    # A new tunnel is being checked next to the working one: if it dies or never gets an
+    # address, drop it and keep the working one. Nothing else may restart tunnels meanwhile.
+    if (Test-RotationPending) {
+        if ($script:RetiringProcess.HasExited) {
+            # The working one died first: carry on with the new one as a normal start.
+            $script:RetiringProcess = $null
+            $script:RetireAt = [DateTime]::MaxValue
+            $script:PublicUrl = ""
+            return
+        }
+        if ($script:TunnelProcess.HasExited) { Undo-Rotation "chuong trinh duong ham da thoat"; return }
+        Update-CandidateUrl
+        if (-not $script:CandidateUrl -and ($now - $script:TunnelStartedAt).TotalSeconds -ge 45) {
+            Undo-Rotation "khong lay duoc dia chi"
+        }
         return
+    }
+
+    $working = $script:TunnelStarted -and $script:PublicUrl -and -not $script:RetiringProcess -and
+        $script:TunnelProcess -and -not $script:TunnelProcess.HasExited
+    if ($working -and $script:TunnelProvider -eq "pinggy") {
+        $age = ($now - $script:TunnelStartedAt).TotalMinutes
+        # Cloudflare is faster and shows no warning page: go back to it once it works again.
+        # (Not just before a Pinggy renewal is due, so a failed try cannot delay the renewal.)
+        if ($now -ge $script:NextCloudflareRetry -and (Test-ProviderAvailable "cloudflare") -and
+            $age -lt ($script:RotateMinutes - 3)) {
+            Write-Host " - Thu lai Cloudflare (Pinggy van chay trong luc thu)..." -ForegroundColor Gray
+            $script:NextCloudflareRetry = [DateTime]::MaxValue
+            $script:RotateFromProvider = "pinggy"
+            $script:TunnelProvider = "cloudflare"
+            if (-not (Start-Tunnel -Rotate)) { Undo-Rotation "khong chay duoc cloudflared" }
+            return
+        }
+        # Free Pinggy tunnels end after 60 minutes: renew at about 54 minutes, with overlap.
+        if ($age -ge $script:RotateMinutes -and $now -ge $script:RotateAfter) {
+            Write-Host " - Gia han duong ham Pinggy (moi duong ham mien phi dung 60 phut)..." -ForegroundColor Gray
+            $script:RotateFromProvider = "pinggy"
+            if (-not (Start-Tunnel -Rotate)) { Undo-Rotation "khong chay duoc ssh" }
+            return
+        }
     }
     $sinceRestart = ($now - $script:TunnelLastRestart).TotalSeconds
     if (-not $script:TunnelStarted -or -not $script:TunnelProcess) {
@@ -1039,7 +1142,7 @@ while ($true) {
                 publicUrl = $PublicUrl
                 tunnelEnabled = $TunnelEnabled
                 tunnel = (Get-TunnelStatus)
-                tunnelProvider = (Get-ProviderLabel $TunnelProvider)
+                tunnelProvider = (Get-ProviderLabel (Get-ServingProvider))
                 tunnelIssue = $TunnelIssue
                 candidateUrl = $CandidateUrl
                 isTeacherPc = ($fromThisPc -and -not $viaTunnel)

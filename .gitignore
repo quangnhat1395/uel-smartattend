@@ -3,6 +3,7 @@ _server-state.json
 settings.json
 tunnel-*.pid
 logs/
+backups/
 Others/
 NUL
 

@@ -741,7 +741,7 @@ if ($TunnelStarted) {
 # ---------------------------------------------------------------------------
 # Shared state (kept in memory + persisted so a server restart does not lose it)
 # ---------------------------------------------------------------------------
-$ServerVersion = 8
+$ServerVersion = 9
 $StateFile = Join-Path $DataFull "_server-state.json"
 $StateJson = ""
 $StateUpdatedAt = 0
@@ -768,6 +768,65 @@ if (Test-Path -LiteralPath $StateFile) {
     } catch {
         $StateJson = ""
         $StateUpdatedAt = 0
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Backups of the teacher's attendance results. The results live in the browser;
+# the teacher page posts a full copy here after changes. Old copies are kept, so
+# a damaged or emptied browser store can never overwrite the last good copy.
+# File name: diemdanh-<yyyyMMdd>-<HHmm, 10-minute step>-r<number of records>.json
+# ---------------------------------------------------------------------------
+$BackupDir = Join-Path $DataFull "backups"
+$BackupPattern = '^diemdanh-(\d{8})-(\d{4})-r(\d+)\.json$'
+
+function Get-BackupList {
+    $list = @()
+    if (Test-Path -LiteralPath $BackupDir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $BackupDir -Filter "diemdanh-*.json" -File)) {
+            if ($f.Name -match $BackupPattern) {
+                $list += [pscustomobject]@{
+                    name = $f.Name
+                    day = $Matches[1]
+                    slot = $Matches[2]
+                    records = [int]$Matches[3]
+                    savedAt = $f.LastWriteTime.ToString("dd/MM/yyyy HH:mm")
+                    time = $f.LastWriteTimeUtc
+                }
+            }
+        }
+    }
+    return ,@($list | Sort-Object time -Descending)
+}
+
+function Save-Backup([string]$Json, [int]$Records) {
+    if (-not (Test-Path -LiteralPath $BackupDir)) { New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null }
+    $now = Get-Date
+    $day = $now.ToString("yyyyMMdd")
+    $slot = $now.ToString("HH") + ([int][Math]::Floor($now.Minute / 10)).ToString() + "0"
+    $path = Join-Path $BackupDir ("diemdanh-{0}-{1}-r{2}.json" -f $day, $slot, $Records)
+    $encoding = New-Object System.Text.UTF8Encoding -ArgumentList $false
+    [System.IO.File]::WriteAllText("$path.tmp", $Json, $encoding)
+    Move-Item -LiteralPath "$path.tmp" -Destination $path -Force
+
+    $all = Get-BackupList
+    # During a class the count grows every few seconds: in one 10-minute step only a
+    # copy with FEWER records than this one is replaced. A drop never deletes anything.
+    foreach ($b in $all) {
+        if ($b.day -eq $day -and $b.slot -eq $slot -and $b.records -lt $Records) {
+            Remove-Item -LiteralPath (Join-Path $BackupDir $b.name) -Force -ErrorAction SilentlyContinue
+        }
+    }
+    # Older than 7 days: keep the last copy and the fullest copy of each day.
+    $limit = $now.AddDays(-7).ToString("yyyyMMdd")
+    foreach ($g in @($all | Where-Object { $_.day -lt $limit } | Group-Object day)) {
+        $last = @($g.Group | Sort-Object time -Descending)[0].name
+        $full = @($g.Group | Sort-Object records -Descending)[0].name
+        foreach ($b in $g.Group) {
+            if ($b.name -ne $last -and $b.name -ne $full) {
+                Remove-Item -LiteralPath (Join-Path $BackupDir $b.name) -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 }
 
@@ -1005,7 +1064,8 @@ function Send-StaticFile {
             return
         }
     }
-    if ($fullPath.StartsWith($rootPrefix + "Others\", [System.StringComparison]::OrdinalIgnoreCase)) {
+    if ($fullPath.StartsWith($rootPrefix + "Others\", [System.StringComparison]::OrdinalIgnoreCase) -or
+        $fullPath.StartsWith($BackupDir + "\", [System.StringComparison]::OrdinalIgnoreCase)) {
         Send-Text $Stream 404 "404 Not Found"
         return
     }
@@ -1096,7 +1156,8 @@ while ($true) {
 
         # Only the teacher's own PC may change the class list or collect check-ins:
         # never through the Internet tunnel, never from a student's phone on the same Wi-Fi.
-        $teacherOnly = ($path -eq "/api/state" -and $method -eq "POST") -or ($path -eq "/api/checkins-poll")
+        $teacherOnly = ($path -eq "/api/state" -and $method -eq "POST") -or ($path -eq "/api/checkins-poll") -or
+            ($path -like "/api/backup*")
         if ($teacherOnly -and ($viaTunnel -or -not $fromThisPc)) {
             Send-Json $stream 403 ([ordered]@{ ok = $false; message = "Forbidden" })
             continue
@@ -1207,6 +1268,36 @@ while ($true) {
                     }
                 } catch {
                     Send-Json $stream 200 ([ordered]@{ ok = $false; message = "Invalid JSON" })
+                }
+            }
+        }
+        elseif ($path -eq "/api/backups" -and $method -eq "GET") {
+            $items = @(Get-BackupList | ForEach-Object { $_ } | Select-Object -First 200 | ForEach-Object {
+                [ordered]@{ name = $_.name; savedAt = $_.savedAt; records = $_.records }
+            })
+            Send-Json $stream 200 ([ordered]@{ ok = $true; folder = $BackupDir; items = $items })
+        }
+        elseif ($path -eq "/api/backup" -and $method -eq "GET") {
+            $name = ""
+            if ($request.Query -match '(?:^|&)name=([^&]+)') { $name = $Matches[1] }
+            $file = Join-Path $BackupDir $name
+            if ($name -match $BackupPattern -and (Test-Path -LiteralPath $file -PathType Leaf)) {
+                Send-RawJson $stream 200 ([System.IO.File]::ReadAllText($file, [System.Text.Encoding]::UTF8))
+            } else {
+                Send-Json $stream 404 ([ordered]@{ ok = $false; message = "Not found" })
+            }
+        }
+        elseif ($path -eq "/api/backup" -and $method -eq "POST") {
+            $records = 0
+            if ($request.Query -match '(?:^|&)records=(\d{1,8})(?:&|$)') { $records = [int]$Matches[1] }
+            if ($records -le 0 -or $body.Length -gt 20000000 -or -not $body.StartsWith("{") -or -not $body.EndsWith("}")) {
+                Send-Json $stream 400 ([ordered]@{ ok = $false; message = "Bad backup" })
+            } else {
+                try {
+                    Save-Backup $body $records
+                    Send-Json $stream 200 ([ordered]@{ ok = $true })
+                } catch {
+                    Send-Json $stream 500 ([ordered]@{ ok = $false; message = "Cannot write backup" })
                 }
             }
         }

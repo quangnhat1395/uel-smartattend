@@ -398,12 +398,28 @@ Phần mềm tự thử các cổng **8088**, **8090**. Địa chỉ đúng luô
 
 ### Mất dữ liệu điểm danh
 
+Bấm **♻️ Khôi phục điểm danh** trên trang giảng viên, rồi chọn một trong hai nguồn:
+
+- **File Excel đã xuất** (`DiemDanh_….xlsx`): chọn được nhiều file cùng lúc. Lấy lại trạng thái, ghi
+  chú và ngày sinh. Điểm cộng chỉ lấy lại được khi file có kết quả của **đúng một buổi**, vì file
+  Excel chỉ ghi tổng điểm cộng.
+- **Bản sao lưu tự động**: phần mềm tự ghi một bản đầy đủ ra máy vài giây sau mỗi thay đổi, giữ lại các
+  bản cũ. Khi mở trang mà thấy thiếu kết quả so với bản sao lưu gần nhất, phần mềm sẽ báo.
+
+Phần mềm cho xem trước, và chỉ điền vào ô **đang trống**: kết quả đang có không bị thay đổi.
+
+Thư mục sao lưu của bản `.exe`: `%LOCALAPPDATA%\UEL-SmartAttend\data\backups`. Thư mục này có dữ liệu
+sinh viên và chỉ nằm trên máy giảng viên, nên hãy chép sang nơi khác nếu đổi máy.
+
+Các lưu ý khác:
+
 - Dữ liệu được lưu trong trình duyệt (localStorage) trên máy giảng viên.
 - Dữ liệu gắn với địa chỉ `http://localhost:8080`. Nếu trang giảng viên mở ở cổng khác
   (`:8088`, `:8090` — do cổng 8080 đang bị chiếm, ví dụ đang chạy **cả** `.bat` lẫn `.exe`)
   thì sẽ thấy danh sách trống: đóng hết các cửa sổ đen rồi chỉ chạy lại một bản. Dữ liệu cũ vẫn còn.
 - Không xóa dữ liệu trình duyệt / không dùng chế độ ẩn danh.
-- Nên bấm **Xuất Excel** sau mỗi buổi để sao lưu.
+- Nút **🔄** xóa hết các lớp và quay về lớp mẫu, không phải nút khôi phục. Bấm nhầm thì bấm **Hoàn tác**.
+- Vẫn nên bấm **Xuất Excel** sau mỗi buổi để có thêm một bản.
 
 ---
 
@@ -417,7 +433,8 @@ Phần mềm tự thử các cổng **8088**, **8090**. Địa chỉ đúng luô
 - Khi dùng địa chỉ Internet, ai có link cũng mở được form điểm danh và thấy danh sách tên + MSSV
   của lớp (để gợi ý). Họ **không** sửa được danh sách lớp, không xem được dữ liệu điểm danh.
   Đóng cửa sổ đen sau buổi học là đường hầm tắt theo; mỗi lần chạy lại địa chỉ đổi mới.
-- Ngày sinh của sinh viên **không** được gửi lên server (chỉ nằm trên máy giảng viên).
+- Ngày sinh và kết quả điểm danh **không** được gửi cho điện thoại sinh viên. Bản sao lưu tự động có các
+  thông tin này nhưng chỉ ghi trên máy giảng viên; máy khác và Internet không đọc được.
 - Thư mục `Others` không bao giờ được server phục vụ, kể cả trong mạng LAN.
 - Danh sách lớp được gửi lên server và lưu thêm một bản `_server-state.json` để không mất khi
   khởi động lại server. Dữ liệu điểm danh chính vẫn nằm trong trình duyệt máy giảng viên.

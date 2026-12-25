@@ -456,6 +456,155 @@
     return { ok: true, student: student, record: record };
   }
 
+  // ================== KHÔI PHỤC ĐIỂM DANH TỪ FILE EXCEL ĐÃ XUẤT / BẢN SAO LƯU ==================
+
+  var LABEL_TO_STATUS = {
+    'co mat': 'P',
+    'di tre': 'L',
+    'vang co phep': 'E',
+    'vang khong phep': 'A'
+  };
+
+  function cellText(row, i) {
+    var v = row ? row[i] : '';
+    return v === undefined || v === null ? '' : String(v).trim();
+  }
+
+  /**
+   * Đọc ngược sheet "DiemDanh" do phần mềm xuất (excel-export.js) thành kết quả điểm danh.
+   * File chỉ có TỔNG điểm cộng, nên chỉ gán được cho buổi học khi file có đúng 1 buổi có kết quả.
+   */
+  function parseAttendanceExport(sheets) {
+    var fail = { ok: false, message: 'Đây không phải file Excel do nút "Xuất Excel Điểm Danh" tạo ra.' };
+    var list = Array.isArray(sheets) ? sheets : [];
+    for (var s = 0; s < list.length; s++) {
+      var rows = (list[s] && list[s].rows) || [];
+      var h = -1;
+      for (var i = 0; i < Math.min(rows.length, 20); i++) {
+        if (cellText(rows[i], 0) === 'STT' && cellText(rows[i], 1) === 'Mã SV' && cellText(rows[i], 5) === 'Ngày sinh') { h = i; break; }
+      }
+      if (h < 0) continue;
+
+      var classCode = '';
+      for (var r = 0; r < h; r++) {
+        for (var c = 0; c < (rows[r] || []).length; c++) {
+          var m = /^Lớp học phần:\s*(.+)$/.exec(cellText(rows[r], c));
+          if (m) classCode = m[1].trim();
+        }
+      }
+      var endCol = -1;
+      var bonusCol = -1;
+      var noteCol = -1;
+      for (var k = 6; k < rows[h].length; k++) {
+        var head = cellText(rows[h], k);
+        if (head === 'Có mặt' && endCol < 0) endCol = k;
+        if (head === 'Tổng điểm cộng') bonusCol = k;
+        if (head === 'Ghi chú') noteCol = k;
+      }
+      if (!classCode || endCol < 0) return fail;
+
+      var src = { classCode: classCode, students: [], sessions: [], attendance: {}, bonus: {} };
+      for (var col = 6; col < endCol; col++) {
+        var hm = /^([\s\S]*) \(([^()]*)\)$/.exec(cellText(rows[h], col));
+        src.sessions.push({ id: 'col_' + col, col: col, title: hm ? hm[1].trim() : cellText(rows[h], col), date: hm ? hm[2].trim() : '' });
+      }
+      var totals = [];
+      for (var d = h + 1; d < rows.length; d++) {
+        var mssv = cellText(rows[d], 1).toUpperCase();
+        if (!mssv) continue;
+        src.students.push({ mssv: mssv, dob: cellText(rows[d], 5) });
+        var notes = noteCol >= 0 ? cellText(rows[d], noteCol) : '';
+        src.sessions.forEach(function (ses, idx) {
+          var status = LABEL_TO_STATUS[normalizeVi(cellText(rows[d], ses.col))];
+          if (!status) return;
+          var note = '';
+          var at = ('; ' + notes).indexOf('; ' + ses.title + ': ');
+          if (at >= 0) {
+            note = notes.slice(at + ses.title.length + 2);
+            src.sessions.slice(idx + 1).forEach(function (next) {
+              var cut = note.indexOf('; ' + next.title + ': ');
+              if (cut >= 0) note = note.slice(0, cut);
+            });
+          }
+          if (!src.attendance[ses.id]) src.attendance[ses.id] = {};
+          src.attendance[ses.id][mssv] = { status: status, time: '', method: 'RESTORED', token: '', note: note };
+        });
+        var total = bonusCol >= 0 ? parseBonus(cellText(rows[d], bonusCol)) : null;
+        if (total) totals.push([mssv, total]);
+      }
+      var used = Object.keys(src.attendance);
+      if (used.length === 1) {
+        src.bonus[used[0]] = {};
+        totals.forEach(function (t) { src.bonus[used[0]][t[0]] = t[1]; });
+      }
+      src.bonusSkipped = used.length > 1 && totals.length > 0;
+      return { ok: true, src: src };
+    }
+    return fail;
+  }
+
+  /**
+   * Điền kết quả từ src vào cls, CHỈ vào ô đang trống: không bao giờ sửa kết quả đang có.
+   * dryRun = true: chỉ đếm, không thay đổi gì (dùng để xem trước).
+   */
+  function restoreMissingAttendance(cls, src, dryRun) {
+    var out = { records: 0, bonus: 0, dobs: 0, kept: 0, sessions: [], notInClass: [], unmatchedSessions: [] };
+    if (!cls || !src) return out;
+    var byMssv = {};
+    (cls.students || []).forEach(function (st) { if (st && st.mssv) byMssv[String(st.mssv).toUpperCase()] = st; });
+    var missing = {};
+    var has = function (v) { return v !== undefined && v !== null && v !== ''; };
+
+    (src.students || []).forEach(function (s) {
+      var st = s && byMssv[String(s.mssv || '').toUpperCase()];
+      if (st && !st.dob && s.dob) {
+        out.dobs++;
+        if (!dryRun) st.dob = s.dob;
+      }
+    });
+
+    (src.sessions || []).forEach(function (ses) {
+      var recs = (src.attendance && src.attendance[ses.id]) || {};
+      var bonus = (src.bonus && src.bonus[ses.id]) || {};
+      if (!Object.keys(recs).length && !Object.keys(bonus).length) return;
+      // Khớp theo ngày học trước: thêm/bớt buổi làm số thứ tự lệch nhưng ngày vẫn đúng.
+      var sameDate = (cls.sessions || []).filter(function (t) { return t && t.date === ses.date; });
+      var target = sameDate.find(function (t) { return t.id === ses.id; }) ||
+        sameDate.find(function (t) { return t.title === ses.title; }) ||
+        (sameDate.length === 1 ? sameDate[0] : null);
+      if (!target) { out.unmatchedSessions.push(ses.title + ' (' + ses.date + ')'); return; }
+
+      var curA = (cls.attendance && cls.attendance[target.id]) || {};
+      var curB = (cls.bonus && cls.bonus[target.id]) || {};
+      var addA = 0;
+      var addB = 0;
+      Object.keys(recs).forEach(function (key) {
+        var st = byMssv[key.toUpperCase()];
+        if (!st) { missing[key] = true; return; }
+        if (curA[st.mssv]) { out.kept++; return; }
+        addA++;
+        if (dryRun) return;
+        if (!cls.attendance) cls.attendance = {};
+        if (!cls.attendance[target.id]) cls.attendance[target.id] = {};
+        cls.attendance[target.id][st.mssv] = Object.assign({}, recs[key]);
+      });
+      Object.keys(bonus).forEach(function (key) {
+        var st = byMssv[key.toUpperCase()];
+        if (!st || !has(bonus[key]) || has(curB[st.mssv])) return;
+        addB++;
+        if (dryRun) return;
+        if (!cls.bonus) cls.bonus = {};
+        if (!cls.bonus[target.id]) cls.bonus[target.id] = {};
+        cls.bonus[target.id][st.mssv] = bonus[key];
+      });
+      out.records += addA;
+      out.bonus += addB;
+      if (addA || addB) out.sessions.push({ title: target.title, date: target.date, records: addA, bonus: addB });
+    });
+    out.notInClass = Object.keys(missing);
+    return out;
+  }
+
   function clearSessionAttendance(cls, sessionId) {
     if (!cls || !sessionId) return;
     if (!cls.attendance || typeof cls.attendance !== 'object') cls.attendance = {};
@@ -478,6 +627,8 @@
     markRemainingAbsent: markRemainingAbsent,
     markAllPresent: markAllPresent,
     clearSessionAttendance: clearSessionAttendance,
-    addStudentToClass: addStudentToClass
+    addStudentToClass: addStudentToClass,
+    parseAttendanceExport: parseAttendanceExport,
+    restoreMissingAttendance: restoreMissingAttendance
   };
 });

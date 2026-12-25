@@ -12,7 +12,7 @@
   const Attendance = window.UELAttendance;
   const Stats = window.UELStats;
   const ExcelExport = window.UELExcelExport;
-  const EXPECTED_SERVER_VERSION = 8;
+  const EXPECTED_SERVER_VERSION = 9;
   if (!Token || !ImportParser || !Attendance || !Stats || !ExcelExport) {
     console.error('Thiếu module lõi (qr-token.js, import-parser.js, attendance-core.js, stats-engine.js hoặc excel-export.js) — hãy kiểm tra lại thư mục ứng dụng.');
   }
@@ -238,7 +238,10 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
       console.error('Save state error:', e);
     }
     // Trang sinh viên không được ghi đè dữ liệu của giảng viên lên server.
-    if (!state.isStudentMode) scheduleStateSync();
+    if (!state.isStudentMode) {
+      scheduleStateSync();
+      scheduleBackup();
+    }
   }
 
   function normalizeClassRecord(cls) {
@@ -614,7 +617,9 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
               ${rec
                 ? (rec.method === 'QR'
                     ? `<span class="checkin-badge-qr">📲 QR ${esc(rec.time)} ${rec.token ? `(#${esc(rec.token)})` : ''}</span>`
-                    : `<span>✍️ Thủ công (${esc(rec.time)})</span>`)
+                    : rec.method === 'RESTORED'
+                      ? '<span>♻️ Khôi phục từ Excel</span>'
+                      : `<span>✍️ Thủ công (${esc(rec.time)})</span>`)
                 : '<span style="color:#94a3b8;">—</span>'}
             </td>
             <td>
@@ -2075,6 +2080,207 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
     };
   }
 
+  // ================== TỰ ĐỘNG SAO LƯU & KHÔI PHỤC KẾT QUẢ ĐIỂM DANH ==================
+  // Kết quả điểm danh chỉ nằm trong trình duyệt. Sau mỗi thay đổi, gửi một bản đầy đủ cho server
+  // trên chính máy này ghi ra thư mục backups (chỉ máy giảng viên đọc/ghi được, xem server.ps1).
+  let backupTimer = null;
+  let lastBackupText = '';
+  let backupWarned = false;
+  let pendingRestore = [];
+
+  function countAllCheckins() {
+    return state.classes.reduce(function (sum, c) { return sum + countClassCheckins(c); }, 0);
+  }
+
+  function scheduleBackup() {
+    if (state.isStudentMode || isFileMode()) return;
+    if (backupTimer) return; // không dời hẹn: lớp điểm danh dồn dập vẫn được sao lưu đều đặn
+    backupTimer = setTimeout(function () { backupTimer = null; sendBackup(); }, 5000);
+  }
+
+  async function sendBackup() {
+    const records = countAllCheckins();
+    const text = JSON.stringify({ classes: state.classes });
+    if (records === 0 || text === lastBackupText) return true;
+    try {
+      const resp = await fetch('/api/backup?records=' + records, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: text
+      });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      lastBackupText = text;
+      backupWarned = false;
+      return true;
+    } catch (_) {
+      if (!backupWarned) {
+        backupWarned = true;
+        showToast('⚠️ Chưa sao lưu được kết quả điểm danh ra máy. Nên bấm "Xuất Excel Điểm Danh" để giữ một bản.', '#f59e0b');
+      }
+      setTimeout(scheduleBackup, 25000);
+      return false;
+    }
+  }
+
+  async function fetchBackupList() {
+    const resp = await fetch('/api/backups', { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    return { folder: data.folder || '', items: Array.isArray(data.items) ? data.items : [] };
+  }
+
+  /** Lúc mở trang: nếu bản sao lưu gần nhất có nhiều kết quả hơn thì dữ liệu vừa bị mất → báo ngay. */
+  async function checkBackupOnStart() {
+    if (isFileMode()) return;
+    try {
+      const latest = (await fetchBackupList()).items[0];
+      const now = countAllCheckins();
+      if (latest && latest.records > now) {
+        showToast('⚠️ Bản sao lưu ' + latest.savedAt + ' có ' + latest.records + ' lượt điểm danh, trang này chỉ có ' +
+          now + '. Bấm "♻️ Khôi phục điểm danh" nếu bạn thấy thiếu.', '#f59e0b');
+      }
+    } catch (_) { /* server bản cũ: bỏ qua */ }
+    scheduleBackup();
+  }
+
+  function showRestorePreview(sources, errors) {
+    const box = document.getElementById('restorePreview');
+    const btn = document.getElementById('btnConfirmRestore');
+    pendingRestore = [];
+    const html = (errors || []).map(function (e) { return '<div class="import-error-box" style="margin-bottom:8px;">' + esc(e) + '</div>'; });
+    // Chạy thử trên bản nháp, để nhiều file cùng một lớp không bị đếm trùng.
+    const draft = JSON.parse(JSON.stringify(state.classes));
+    // Trang chưa có kết quả nào (trình duyệt bị xóa dữ liệu): chọn sẵn để lấy lại tất cả.
+    const autoCheck = countAllCheckins() === 0 ? ' checked' : '';
+    sources.forEach(function (item) {
+      const src = item.src;
+      const code = String(src.classCode || '');
+      const cls = draft.find(function (c) { return String(c.classCode).toLowerCase() === code.toLowerCase(); });
+      const from = item.label ? ' <span style="color:#64748b;">— ' + esc(item.label) + '</span>' : '';
+      if (!cls) {
+        const n = countClassCheckins(src);
+        if (item.fullClass && n > 0) {
+          draft.push(JSON.parse(JSON.stringify(src)));
+          pendingRestore.push({ src: src, addClass: true });
+          html.push('<label style="display:block; margin-bottom:8px;"><input type="checkbox"' + autoCheck + ' data-restore="' + (pendingRestore.length - 1) + '" /> <strong>' +
+            esc(code) + '</strong>: lớp không còn trong phần mềm, thêm lại cả lớp (' + n + ' lượt điểm danh)</label>');
+        } else if (!item.fullClass) {
+          html.push('<div class="import-error-box" style="margin-bottom:8px;">Chưa có lớp ' + esc(code) + ' trong phần mềm. Hãy nhập danh sách lớp trước.' + from + '</div>');
+        }
+        return;
+      }
+      const res = Attendance.restoreMissingAttendance(cls, src, false);
+      if (item.fullClass && res.notInClass.length && countClassCheckins(cls) === res.records) {
+        // Lớp hiện tại chưa có kết quả nào và khác danh sách SV (ví dụ lớp mẫu trùng mã): lấy cả lớp từ bản sao lưu.
+        pendingRestore.push({ src: src, replaceClass: true });
+        html.push('<label style="display:block; margin-bottom:8px;"><input type="checkbox"' + autoCheck + ' data-restore="' + (pendingRestore.length - 1) + '" /> <strong>' +
+          esc(code) + '</strong>: thay lớp đang trống bằng lớp trong bản sao lưu (' + src.students.length + ' SV, ' +
+          countClassCheckins(src) + ' lượt điểm danh)</label>');
+        return;
+      }
+      const warn = [];
+      if (res.notInClass.length) warn.push(res.notInClass.length + ' SV không có trong danh sách lớp nên bỏ qua: ' + res.notInClass.join(', '));
+      if (res.unmatchedSessions.length) warn.push('Lớp không có buổi: ' + res.unmatchedSessions.join(', '));
+      if (src.bonusSkipped && res.records) warn.push('File gộp nhiều buổi nên không tách được điểm cộng');
+      const nothing = !res.records && !res.bonus && !res.dobs;
+      if (nothing && item.fullClass && !warn.length) return;
+      const parts = res.sessions.map(function (s) {
+        return esc(s.title + ' (' + s.date + ')') + ': ' + s.records + ' lượt điểm danh' + (s.bonus ? ', ' + s.bonus + ' điểm cộng' : '');
+      });
+      if (res.dobs) parts.push(res.dobs + ' ngày sinh');
+      if (!nothing) pendingRestore.push({ src: src });
+      html.push('<label style="display:block; margin-bottom:8px;">' +
+        (nothing ? '✓ ' : '<input type="checkbox" checked data-restore="' + (pendingRestore.length - 1) + '" /> ') +
+        '<strong>' + esc(code) + '</strong>' + from + '<br/>' +
+        (nothing ? 'Không có gì cần khôi phục.' : parts.join('<br/>')) +
+        warn.map(function (w) { return '<br/><span style="color:#b45309;">⚠️ ' + esc(w) + '</span>'; }).join('') + '</label>');
+    });
+    if (!html.length && sources.length) html.push('✓ Không có gì cần khôi phục: phần mềm đang có đủ kết quả của bản này.');
+    box.innerHTML = html.join('');
+    btn.disabled = pendingRestore.length === 0;
+  }
+
+  async function previewRestoreFiles(files) {
+    const sources = [];
+    const errors = [];
+    for (const file of files) {
+      try {
+        const isCsv = /\.csv$/i.test(file.name);
+        const sheets = isCsv
+          ? ImportParser.sheetsFromText(await readTextSmart(file), file.name)
+          : await ImportParser.sheetsFromXlsxBuffer(await readFileAsArrayBuffer(file));
+        const res = Attendance.parseAttendanceExport(sheets);
+        if (res.ok) sources.push({ src: res.src, label: file.name });
+        else errors.push(file.name + ': ' + res.message);
+      } catch (e) {
+        errors.push(file.name + ': không đọc được (' + e.message + ')');
+      }
+    }
+    showRestorePreview(sources, errors);
+  }
+
+  async function previewRestoreBackup(name) {
+    try {
+      const resp = await fetch('/api/backup?name=' + encodeURIComponent(name), { cache: 'no-store' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+      const classes = (Array.isArray(data.classes) ? data.classes : []).map(normalizeClassRecord).filter(Boolean);
+      showRestorePreview(classes.map(function (c) { return { src: c, fullClass: true }; }), []);
+    } catch (e) {
+      showRestorePreview([], ['Không đọc được bản sao lưu (' + e.message + ').']);
+    }
+  }
+
+  async function openRestoreModal() {
+    const select = document.getElementById('restoreBackupSelect');
+    const folder = document.getElementById('restoreBackupFolder');
+    document.getElementById('restoreFileInput').value = '';
+    showRestorePreview([], []);
+    select.innerHTML = '<option value="">Đang tải...</option>';
+    folder.textContent = '';
+    document.getElementById('restoreModal').showModal();
+    try {
+      const list = await fetchBackupList();
+      select.innerHTML = '<option value="">' + (list.items.length ? '— Chọn bản sao lưu —' : 'Chưa có bản sao lưu nào') + '</option>' +
+        list.items.map(function (b) {
+          return '<option value="' + esc(b.name) + '">' + esc(b.savedAt) + ' • ' + esc(b.records) + ' lượt điểm danh</option>';
+        }).join('');
+      if (list.folder) folder.textContent = 'Thư mục sao lưu: ' + list.folder;
+    } catch (_) {
+      select.innerHTML = '<option value="">Không đọc được danh sách sao lưu</option>';
+    }
+  }
+
+  async function confirmRestore() {
+    const picked = Array.from(document.querySelectorAll('#restorePreview [data-restore]'))
+      .filter(function (el) { return el.checked; })
+      .map(function (el) { return pendingRestore[Number(el.getAttribute('data-restore'))]; });
+    if (!picked.length) return;
+    let records = 0;
+    picked.forEach(function (item) {
+      const code = String(item.src.classCode || '').toLowerCase();
+      const cls = state.classes.find(function (c) { return String(c.classCode).toLowerCase() === code; });
+      if (cls && item.replaceClass) {
+        state.classes[state.classes.indexOf(cls)] = item.src;
+        if (state.selectedClassId === cls.id) {
+          state.selectedClassId = item.src.id;
+          state.selectedSessionId = item.src.sessions[0] ? item.src.sessions[0].id : null;
+        }
+        records += countClassCheckins(item.src);
+      } else if (cls) {
+        records += Attendance.restoreMissingAttendance(cls, item.src, false).records;
+      } else if (item.addClass) {
+        state.classes.push(item.src);
+        records += countClassCheckins(item.src);
+      }
+    });
+    pendingRestore = [];
+    saveState();
+    renderAllTeacherUI();
+    document.getElementById('restoreModal').close();
+    showToast('♻️ Đã khôi phục ' + records + ' lượt điểm danh.');
+  }
+
   function scheduleStateSync(immediate) {
     if (state.isStudentMode || isFileMode()) return;
     if (stateSyncTimer) clearTimeout(stateSyncTimer);
@@ -2534,12 +2740,35 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
       if (cls) deleteClass(cls.id);
     });
     document.getElementById('btnResetDemoData').addEventListener('click', () => {
-      if (confirm('Khôi phục lại danh sách lớp gốc từ file Excel mẫu của Trường ĐH Kinh tế - Luật?')) {
+      const total = countAllCheckins();
+      if (confirm('XÓA HẾT ' + state.classes.length + ' lớp và ' + total + ' lượt điểm danh, quay về lớp mẫu?\n\n' +
+          'Muốn lấy lại kết quả điểm danh bị mất thì bấm Hủy, rồi dùng nút "♻️ Khôi phục điểm danh".')) {
+        const before = { classes: state.classes, classId: state.selectedClassId, sessionId: state.selectedSessionId };
         resetToDefaultClass();
         renderAllTeacherUI();
-        showToast('🔄 Đã khôi phục dữ liệu lớp học phần mặc định.');
+        showUndoToast('🔄 Đã xóa hết lớp và quay về lớp mẫu.', function () {
+          state.classes = before.classes;
+          state.selectedClassId = before.classId;
+          state.selectedSessionId = before.sessionId;
+          saveState();
+          renderAllTeacherUI();
+          showToast('↩ Đã lấy lại toàn bộ lớp.');
+        });
       }
     });
+
+    document.getElementById('btnRestore').addEventListener('click', openRestoreModal);
+    document.getElementById('btnCloseRestoreModal').addEventListener('click', () => document.getElementById('restoreModal').close());
+    document.getElementById('restoreFileInput').addEventListener('change', (e) => {
+      document.getElementById('restoreBackupSelect').value = '';
+      previewRestoreFiles(Array.from(e.target.files || []));
+    });
+    document.getElementById('restoreBackupSelect').addEventListener('change', (e) => {
+      document.getElementById('restoreFileInput').value = '';
+      if (e.target.value) previewRestoreBackup(e.target.value);
+      else showRestorePreview([], []);
+    });
+    document.getElementById('btnConfirmRestore').addEventListener('click', confirmRestore);
 
     // Tạo Lớp học phần mới
     const newClassModal = document.getElementById('newClassModal');
@@ -2725,6 +2954,7 @@ STT,,,Mã SV,,,Lớp SV,,Họ lót,,,Tên,,,,,,Ngày sinh,,,,"Điểm thi kết 
       renderAllTeacherUI();
       checkLocalLanServer();
       startServerPolling();
+      checkBackupOnStart();
     }
   });
 })();

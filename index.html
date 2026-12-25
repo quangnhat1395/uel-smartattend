@@ -89,7 +89,10 @@
           <button class="btn btn-secondary" id="btnExportExcel">
             <span>📊</span> Xuất Excel Điểm Danh
           </button>
-          <button class="btn btn-secondary btn-sm" id="btnResetDemoData" title="Khôi phục dữ liệu gốc từ file Excel mẫu">
+          <button class="btn btn-secondary" id="btnRestore" title="Lấy lại kết quả điểm danh bị mất từ file Excel đã xuất hoặc bản sao lưu tự động">
+            <span>♻️</span> Khôi phục điểm danh
+          </button>
+          <button class="btn btn-secondary btn-sm" id="btnResetDemoData" title="Xóa mọi lớp và quay về lớp mẫu">
             <span>🔄</span>
           </button>
           <button class="btn btn-danger-outline btn-sm" id="btnDeleteClass" title="Xóa lớp học phần đang chọn">
@@ -619,6 +622,29 @@
           <button type="submit" class="btn btn-primary">Thêm sinh viên</button>
         </div>
       </form>
+    </div>
+  </dialog>
+
+  <dialog id="restoreModal" class="modal-dialog" style="max-width: 640px;">
+    <div style="padding: 24px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+        <h3 style="font-size: 17px; font-weight: 800;">♻️ Khôi phục điểm danh</h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseRestoreModal">✕</button>
+      </div>
+      <p style="font-size:12.5px; color:#64748b; margin-bottom:14px;">Chỉ điền vào ô <strong>đang trống</strong>. Kết quả đang có không bị thay đổi.</p>
+      <div class="form-group">
+        <label class="form-label" for="restoreFileInput">Từ file Excel đã xuất (chọn được nhiều file)</label>
+        <input type="file" id="restoreFileInput" class="form-control" accept=".xlsx,.csv" multiple />
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="restoreBackupSelect">Hoặc từ bản sao lưu tự động trên máy này</label>
+        <select id="restoreBackupSelect" class="form-control"></select>
+        <div id="restoreBackupFolder" style="font-size:12px; color:#64748b; margin-top:4px; overflow-wrap:anywhere;"></div>
+      </div>
+      <div id="restorePreview" style="font-size:13.5px; max-height:300px; overflow-y:auto; margin-bottom:14px;"></div>
+      <div style="display:flex; justify-content:flex-end; gap:10px;">
+        <button type="button" class="btn btn-primary" id="btnConfirmRestore" disabled>Khôi phục</button>
+      </div>
     </div>
   </dialog>
 

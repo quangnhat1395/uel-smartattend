@@ -69,7 +69,9 @@ describe('UMD module loading', () => {
       'markRemainingAbsent',
       'markAllPresent',
       'clearSessionAttendance',
-      'addStudentToClass'
+      'addStudentToClass',
+      'parseAttendanceExport',
+      'restoreMissingAttendance'
     ];
     for (const key of expectedKeys) {
       assert.equal(typeof Attendance[key], 'function', `Expected ${key} to be exported`);
